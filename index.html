@@ -96,13 +96,14 @@
         </div>
       </div>
 
-      <!-- 5 Primary Tabs matching the screenshot -->
-      <nav id="main-tabs" class="grid grid-cols-5 gap-1 bg-slate-100 p-1 rounded-xl" role="tablist">
-        <button type="button" data-tab="month" class="tab-btn py-1.5 px-1 rounded-lg text-xs sm:text-[13px] transition text-center tab-pill-active">월</button>
-        <button type="button" data-tab="compare" class="tab-btn py-1.5 px-1 rounded-lg text-xs sm:text-[13px] transition text-center tab-pill-inactive">월 비교</button>
-        <button type="button" data-tab="annual" class="tab-btn py-1.5 px-1 rounded-lg text-xs sm:text-[13px] transition text-center tab-pill-inactive">연간 결산</button>
-        <button type="button" data-tab="tax" class="tab-btn py-1.5 px-1 rounded-lg text-xs sm:text-[13px] transition text-center tab-pill-inactive">절세</button>
-        <button type="button" data-tab="goal" class="tab-btn py-1.5 px-1 rounded-lg text-xs sm:text-[13px] transition text-center tab-pill-inactive">1억 목표</button>
+      <!-- 6 Primary Tabs (Budget + My Stocks) -->
+      <nav id="main-tabs" class="grid grid-cols-6 gap-1 bg-slate-100 p-1 rounded-xl" role="tablist">
+        <button type="button" data-tab="month" class="tab-btn py-1.5 px-0.5 rounded-lg text-[11px] sm:text-[13px] transition text-center tab-pill-active">월</button>
+        <button type="button" data-tab="compare" class="tab-btn py-1.5 px-0.5 rounded-lg text-[11px] sm:text-[13px] transition text-center tab-pill-inactive">월 비교</button>
+        <button type="button" data-tab="annual" class="tab-btn py-1.5 px-0.5 rounded-lg text-[11px] sm:text-[13px] transition text-center tab-pill-inactive">연간 결산</button>
+        <button type="button" data-tab="tax" class="tab-btn py-1.5 px-0.5 rounded-lg text-[11px] sm:text-[13px] transition text-center tab-pill-inactive">절세</button>
+        <button type="button" data-tab="goal" class="tab-btn py-1.5 px-0.5 rounded-lg text-[11px] sm:text-[13px] transition text-center tab-pill-inactive">1억 목표</button>
+        <button type="button" data-tab="stocks" class="tab-btn py-1.5 px-0.5 rounded-lg text-[11px] sm:text-[13px] transition text-center tab-pill-inactive">내 주식</button>
       </nav>
     </div>
   </header>
@@ -346,7 +347,15 @@
             ]
           },
           holdings: [],
-          meritzProxyUrl: ''
+          meritzProxyUrl: '',
+          meritzDeposit: 0,
+          meritzSyncedAt: '',
+          stockCurrency: 'KRW',
+          usdRate: 1380,
+          stockSubView: 'trend', // 'trend' | 'calendar' | 'review'
+          stockSelectedMonth: 11,
+          stockSelectedDay: null,
+          stockTrades: [] // { id, date, side: 'buy'|'sell', name, ticker, qty, price, realizedPl }
         };
       }
 
@@ -357,6 +366,9 @@
         base.goal.memo = '';
         base.goal.habits = base.goal.habits.map(h => ({ ...h, done: false }));
         base.holdings = [];
+        base.stockTrades = [];
+        base.meritzDeposit = 0;
+        base.meritzSyncedAt = '';
         base.tax.creditCardSpend = 0;
         base.tax.debitCashSpend = 0;
         base.tax.marketTransitSpend = 0;
@@ -371,7 +383,13 @@
             const parsed = JSON.parse(raw);
             if (parsed && Array.isArray(parsed.transactions)) {
               if (!Array.isArray(parsed.holdings)) parsed.holdings = [];
+              if (!Array.isArray(parsed.stockTrades)) parsed.stockTrades = [];
               if (typeof parsed.meritzProxyUrl !== 'string') parsed.meritzProxyUrl = '';
+              if (typeof parsed.meritzDeposit !== 'number') parsed.meritzDeposit = 0;
+              if (!parsed.stockCurrency) parsed.stockCurrency = 'KRW';
+              if (!parsed.usdRate) parsed.usdRate = 1380;
+              if (!parsed.stockSubView) parsed.stockSubView = 'trend';
+              if (!parsed.stockSelectedMonth) parsed.stockSelectedMonth = 11;
               return parsed;
             }
           }
@@ -1526,11 +1544,6 @@
                 <button type="button" data-action="sync-meritz" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold">API 동기화</button>
               </div>
             </div>
-            ${Number.isFinite(state.meritzDeposit) ? `
-              <div class="rounded-xl p-3 bg-slate-50 border border-slate-200/70">
-                <div class="text-[11px] text-slate-500">메리츠 예수금</div>
-                <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${state.meritzDeposit.toLocaleString('ko-KR')}</div>
-              </div>` : ''}
             ${(() => {
               const list = Array.isArray(state.holdings) ? state.holdings : [];
               if (!list.length) {
@@ -1679,6 +1692,307 @@
               `).join('')}
             </div>
           </section>
+        `;
+      }
+
+      // ================= TAB 6: 내 주식 (매매 성과 리포트 & 계좌 자산) =================
+      function fmtStockMoney(krwAmount) {
+        const val = Number(krwAmount) || 0;
+        if (state.stockCurrency === 'USD') {
+          const usd = val / (state.usdRate || 1380);
+          return (usd < 0 ? '-$' : '$') + Math.abs(usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+        return '₩' + Math.round(val).toLocaleString('ko-KR');
+      }
+
+      function fmtStockSigned(krwAmount) {
+        const val = Number(krwAmount) || 0;
+        if (state.stockCurrency === 'USD') {
+          const usd = val / (state.usdRate || 1380);
+          return (usd >= 0 ? '+$' : '-$') + Math.abs(usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+        return fmtSignedWon(val);
+      }
+
+      function renderStocksTab() {
+        const holdings = Array.isArray(state.holdings) ? state.holdings : [];
+        const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
+        const year = state.selectedYear;
+        const yearTrades = trades.filter(t => String(t.date || '').startsWith(String(year)));
+
+        let stockCost = 0, stockEval = 0;
+        holdings.forEach(h => {
+          stockCost += Math.round((h.qty || 0) * (h.avgPrice || 0));
+          stockEval += Math.round((h.qty || 0) * (h.currentPrice || 0));
+        });
+        const evalPl = stockEval - stockCost;
+        const evalRet = stockCost > 0 ? (evalPl / stockCost) * 100 : 0;
+        const deposit = Number(state.meritzDeposit || 0);
+        const totalAccount = stockEval + deposit;
+
+        // Monthly realized P&L (1..12)
+        const monthlyPl = Array(12).fill(0);
+        yearTrades.forEach(t => {
+          const m = parseInt(String(t.date || '').slice(5, 7), 10);
+          if (m >= 1 && m <= 12) monthlyPl[m - 1] += Number(t.realizedPl || 0);
+        });
+        const totalRealizedPl = monthlyPl.reduce((a, b) => a + b, 0);
+
+        let reportSubHtml = '';
+        if (state.stockSubView === 'trend') {
+          reportSubHtml = `
+            <div class="space-y-4">
+              <div class="card p-4">
+                <div class="flex items-center justify-between mb-2.5">
+                  <h4 class="text-xs font-bold text-slate-800">누적 실현손익</h4>
+                  <span class="text-xs font-extrabold num ${totalRealizedPl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(totalRealizedPl)}</span>
+                </div>
+                <div class="relative h-44">
+                  <canvas id="chart-stock-cum-pl"></canvas>
+                </div>
+              </div>
+              <div class="card p-4">
+                <div class="flex items-center justify-between mb-2.5">
+                  <h4 class="text-xs font-bold text-slate-800">월별 실현손익</h4>
+                  <span class="text-[11px] text-slate-400">월 클릭 시 달력 열기</span>
+                </div>
+                <div class="relative h-44">
+                  <canvas id="chart-stock-monthly-pl"></canvas>
+                </div>
+                <div class="grid grid-cols-4 sm:grid-cols-6 gap-1.5 mt-3 pt-3 border-t border-slate-100">
+                  ${monthlyPl.map((v, idx) => `
+                    <button type="button" data-jump-stock-month="${idx + 1}" class="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-center transition">
+                      <div class="text-[10px] text-slate-400">${String(year).slice(2)}.${String(idx + 1).padStart(2, '0')}</div>
+                      <div class="text-[10px] font-bold num mt-0.5 ${v > 0 ? 'text-rose-600' : v < 0 ? 'text-blue-600' : 'text-slate-400'}">${v === 0 ? '-' : (v > 0 ? '+' : '') + (v / 10000).toFixed(1) + '만'}</div>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+          `;
+        } else if (state.stockSubView === 'calendar') {
+          const m = state.stockSelectedMonth;
+          const firstDay = new Date(year, m - 1, 1).getDay();
+          const daysInMonth = new Date(year, m, 0).getDate();
+          const dayMap = {};
+          yearTrades
+            .filter(t => parseInt(String(t.date).slice(5, 7), 10) === m)
+            .forEach(t => {
+              const d = parseInt(String(t.date).slice(8, 10), 10);
+              if (!dayMap[d]) dayMap[d] = { pl: 0, items: [] };
+              dayMap[d].pl += Number(t.realizedPl || 0);
+              dayMap[d].items.push(t);
+            });
+          const cells = [];
+          for (let i = 0; i < firstDay; i++) cells.push('<div class="h-12 rounded-lg bg-slate-50/40"></div>');
+          for (let d = 1; d <= daysInMonth; d++) {
+            const info = dayMap[d];
+            const isSel = state.stockSelectedDay === d;
+            cells.push(`
+              <button type="button" data-select-stock-day="${d}" class="h-12 p-1 rounded-lg border text-left flex flex-col justify-between transition ${isSel ? 'border-slate-900 bg-slate-900/5 ring-1 ring-slate-900' : 'border-slate-100 hover:bg-slate-50'}">
+                <span class="text-[10px] font-bold text-slate-600">${d}</span>
+                ${info ? `<span class="text-[9px] font-bold num truncate ${info.pl > 0 ? 'text-rose-600' : info.pl < 0 ? 'text-blue-600' : 'text-slate-500'}">${info.pl === 0 ? info.items.length + '건' : (info.pl > 0 ? '+' : '') + Math.round(info.pl / 10000) + '만'}</span>` : ''}
+              </button>
+            `);
+          }
+          const selItems = state.stockSelectedDay && dayMap[state.stockSelectedDay] ? dayMap[state.stockSelectedDay].items : [];
+          reportSubHtml = `
+            <div class="card p-4 space-y-3">
+              <div class="flex items-center justify-between">
+                <button type="button" data-stock-month-shift="-1" class="w-7 h-7 rounded-full bg-slate-100 flex items-center justify-center text-slate-600"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+                <div class="text-center">
+                  <div class="text-sm font-extrabold text-slate-900">${year}년 ${m}월 매매 달력</div>
+                  <div class="text-[11px] font-bold num ${monthlyPl[m-1] >= 0 ? 'text-rose-600' : 'text-blue-600'}">월 실현손익 ${fmtStockSigned(monthlyPl[m-1])}</div>
+                </div>
+                <button type="button" data-stock-month-shift="1" class="w-7 h-7 rounded-full bg-slate-100 flex items-center justify-center text-slate-600"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+              </div>
+              <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-slate-400">
+                <span class="text-rose-500">일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span class="text-blue-500">토</span>
+              </div>
+              <div class="grid grid-cols-7 gap-1">${cells.join('')}</div>
+              ${state.stockSelectedDay ? `
+                <div class="pt-3 border-t border-slate-100 space-y-2">
+                  <div class="text-xs font-bold text-slate-800">${m}월 ${state.stockSelectedDay}일 매매 내역 (${selItems.length}건)</div>
+                  ${selItems.length ? selItems.map(t => renderStockTradeRow(t)).join('') : '<div class="text-xs text-slate-400">이날 매매 기록이 없습니다.</div>'}
+                </div>
+              ` : '<div class="text-[11px] text-slate-400 text-center">날짜를 눌러 해당 일자의 매매 내역을 확인하세요.</div>'}
+            </div>
+          `;
+        } else {
+          // 종목별 복기
+          const byStock = {};
+          yearTrades.forEach(t => {
+            const key = t.name || t.ticker || '기타';
+            if (!byStock[key]) byStock[key] = { name: key, ticker: t.ticker || '', count: 0, wins: 0, sellCount: 0, pl: 0 };
+            byStock[key].count++;
+            if (t.side === 'sell' || t.realizedPl) {
+              byStock[key].sellCount++;
+              if (Number(t.realizedPl || 0) > 0) byStock[key].wins++;
+              byStock[key].pl += Number(t.realizedPl || 0);
+            }
+          });
+          const reviewRows = Object.values(byStock).sort((a, b) => b.pl - a.pl);
+          reportSubHtml = `
+            <div class="card p-4 space-y-3">
+              <h4 class="text-xs font-bold text-slate-900">종목별 매매 복기 (${year}년)</h4>
+              ${reviewRows.length ? `
+                <div class="divide-y divide-slate-100">
+                  ${reviewRows.map(r => {
+                    const winRate = r.sellCount > 0 ? Math.round((r.wins / r.sellCount) * 100) : 0;
+                    return `
+                      <div class="py-2.5 flex items-center justify-between">
+                        <div>
+                          <div class="text-xs font-bold text-slate-900">${r.name} <span class="text-[10px] text-slate-400">${r.ticker}</span></div>
+                          <div class="text-[11px] text-slate-500">거래 ${r.count}건 · 승률 ${winRate}%</div>
+                        </div>
+                        <span class="text-xs font-extrabold num ${r.pl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(r.pl)}</span>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : '<div class="text-xs text-slate-400 text-center py-5">등록된 매매 기록이 없습니다. 상단 <strong>+ 매수/매도 기록 추가</strong> 또는 <strong>API 동기화</strong>를 이용해 보세요.</div>'}
+              ${yearTrades.length ? `
+                <div class="pt-3 border-t border-slate-100 space-y-2">
+                  <div class="text-xs font-bold text-slate-700">최근 매매 기록</div>
+                  ${[...yearTrades].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 15).map(t => renderStockTradeRow(t)).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }
+
+        return `
+          <!-- Quick Buy / Sell / API Sync Buttons -->
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" data-open-trade="buy" class="py-2.5 px-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition">+ 매수 기록</button>
+            <button type="button" data-open-trade="sell" class="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold shadow-xs transition">+ 매도 기록</button>
+            <button type="button" data-action="sync-meritz" class="py-2.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition">메리츠 동기화</button>
+          </div>
+
+          <!-- Account Balance Summary Card (matching screenshot) -->
+          <section class="card p-5 space-y-4">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-bold text-slate-900">주식 계좌 자산</span>
+              <div class="inline-flex bg-slate-100 p-0.5 rounded-lg">
+                <button type="button" data-stock-currency="KRW" class="px-2.5 py-1 rounded-md text-[11px] font-bold transition ${state.stockCurrency === 'KRW' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'}">원</button>
+                <button type="button" data-stock-currency="USD" class="px-2.5 py-1 rounded-md text-[11px] font-bold transition ${state.stockCurrency === 'USD' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'}">USD</button>
+              </div>
+            </div>
+
+            <div>
+              <div class="text-3xl font-extrabold num text-slate-900 tracking-tight">${state.stockCurrency === 'USD' ? fmtStockMoney(totalAccount) : fmtWon(totalAccount)}</div>
+              <div class="text-xs text-slate-500 mt-1">보유 주식 평가금액 + 예수금</div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+              <div>
+                <div class="text-[11px] text-slate-500">주식 매입금액</div>
+                <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${fmtStockMoney(stockCost)}</div>
+              </div>
+              <div>
+                <div class="text-[11px] text-slate-500">주식 평가금액</div>
+                <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${fmtStockMoney(stockEval)}</div>
+              </div>
+              <div>
+                <div class="text-[11px] text-slate-500">평가손익</div>
+                <div class="text-sm font-extrabold num mt-0.5 ${evalPl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(evalPl)}</div>
+              </div>
+              <div>
+                <div class="text-[11px] text-slate-500">주식 수익률</div>
+                <div class="text-sm font-extrabold num mt-0.5 ${evalPl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${evalRet >= 0 ? '+' : ''}${evalRet.toFixed(2)}%</div>
+              </div>
+            </div>
+
+            <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
+              <div>
+                <div class="text-[11px] text-slate-500">예수금 (주문가능현금)</div>
+                <div class="text-sm font-bold num text-slate-900 mt-0.5">${fmtStockMoney(deposit)}</div>
+              </div>
+              <div class="text-right text-[11px] text-slate-400">
+                ${state.meritzSyncedAt ? `동기화 · ${state.meritzSyncedAt}` : '메리츠 동기화 대기'}
+              </div>
+            </div>
+          </section>
+
+          <!-- Realized P&L Performance Report Hero (matching screenshot) -->
+          <section class="navy-hero rounded-2xl p-5 text-white shadow-md">
+            <div class="flex items-center justify-between text-xs text-blue-200">
+              <span class="font-bold text-white">매매 성과 리포트</span>
+              <span>${state.stockCurrency} · 국내·미국주식</span>
+            </div>
+            <div class="text-xs text-blue-200 mt-3">${year}년 실현손익</div>
+            <div class="text-3xl font-extrabold num mt-1 tracking-tight">${fmtStockSigned(totalRealizedPl)}</div>
+            <div class="text-[11px] text-blue-200 mt-2">${year}년 1월 ~ ${year}년 12월 · 총 ${yearTrades.length}건</div>
+          </section>
+
+          <!-- 3 Sub-Tabs: 손익 추이 / 매매 달력 / 종목별 복기 -->
+          <div class="grid grid-cols-3 gap-1.5">
+            <button type="button" data-stock-subview="trend" class="py-2 rounded-xl text-xs font-bold transition ${state.stockSubView === 'trend' ? 'bg-slate-900 text-white shadow-xs' : 'bg-white border border-slate-200 text-slate-600'}">손익 추이</button>
+            <button type="button" data-stock-subview="calendar" class="py-2 rounded-xl text-xs font-bold transition ${state.stockSubView === 'calendar' ? 'bg-slate-900 text-white shadow-xs' : 'bg-white border border-slate-200 text-slate-600'}">매매 달력</button>
+            <button type="button" data-stock-subview="review" class="py-2 rounded-xl text-xs font-bold transition ${state.stockSubView === 'review' ? 'bg-slate-900 text-white shadow-xs' : 'bg-white border border-slate-200 text-slate-600'}">종목별 복기</button>
+          </div>
+
+          ${reportSubHtml}
+
+          <!-- Holdings Breakdown List -->
+          <section class="card p-5 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold text-slate-900">보유 종목 · 종목별 투자금 (${holdings.length})</h3>
+              <button type="button" data-action="add-holding" class="text-xs font-bold text-blue-600 hover:underline">+ 종목 수동 추가</button>
+            </div>
+            ${holdings.length ? `
+              <div class="divide-y divide-slate-100">
+                ${holdings.map(h => {
+                  const ev = Math.round((h.qty || 0) * (h.currentPrice || 0));
+                  const cost = Math.round((h.qty || 0) * (h.avgPrice || 0));
+                  const pl = ev - cost;
+                  const ret = cost > 0 ? (pl / cost) * 100 : 0;
+                  const weight = stockEval > 0 ? (ev / stockEval) * 100 : 0;
+                  return `
+                    <div class="py-3 flex items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="text-xs font-bold text-slate-900 truncate">${h.name} <span class="text-[10px] font-normal text-slate-400">${h.ticker || ''} · 비중 ${weight.toFixed(1)}%</span></div>
+                        <div class="text-[11px] text-slate-500 num mt-0.5">${h.qty}주 · 평단 ${fmtStockMoney(h.avgPrice)} · 현재 ${fmtStockMoney(h.currentPrice)}</div>
+                      </div>
+                      <div class="flex items-center gap-2 shrink-0">
+                        <div class="text-right">
+                          <div class="text-xs font-extrabold num text-slate-900">${fmtStockMoney(ev)}</div>
+                          <div class="text-[11px] font-bold num ${pl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(pl)} (${ret >= 0 ? '+' : ''}${ret.toFixed(1)}%)</div>
+                        </div>
+                        <button type="button" data-delete-holding="${h.id}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500">
+                          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : '<div class="text-xs text-slate-400 text-center py-5">보유 종목이 없습니다. 상단 <strong>메리츠 동기화</strong>를 눌러 잔고를 불러오세요.</div>'}
+          </section>
+        `;
+      }
+
+      function renderStockTradeRow(t) {
+        const isSell = t.side === 'sell';
+        const pl = Number(t.realizedPl || 0);
+        return `
+          <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${isSell ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}">${isSell ? '매도' : '매수'}</span>
+                <span class="text-xs font-bold text-slate-900 truncate">${t.name}</span>
+              </div>
+              <div class="text-[11px] text-slate-500 num mt-0.5">${t.date} · ${t.qty}주 @ ${fmtStockMoney(t.price)}</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 ml-2">
+              <div class="text-right">
+                ${pl !== 0 ? `<div class="text-xs font-extrabold num ${pl > 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(pl)}</div>` : `<div class="text-xs font-bold num text-slate-700">${fmtStockMoney((t.qty || 0) * (t.price || 0))}</div>`}
+              </div>
+              <button type="button" data-delete-trade="${t.id}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
         `;
       }
 
@@ -1865,6 +2179,74 @@
             }));
           }
         }
+        if (state.activeTab === 'stocks' && state.stockSubView === 'trend') {
+          const year = state.selectedYear;
+          const trades = (Array.isArray(state.stockTrades) ? state.stockTrades : []).filter(t => String(t.date || '').startsWith(String(year)));
+          const monthlyPl = Array(12).fill(0);
+          trades.forEach(t => {
+            const m = parseInt(String(t.date || '').slice(5, 7), 10);
+            if (m >= 1 && m <= 12) monthlyPl[m - 1] += Number(t.realizedPl || 0);
+          });
+          let run = 0;
+          const cumPl = monthlyPl.map(v => { run += v; return Math.round(run / 10000); });
+          const mPlMan = monthlyPl.map(v => Math.round(v / 10000));
+          const labels = Array.from({ length: 12 }, (_, i) => `${i + 1}월`);
+
+          const cumCtx = document.getElementById('chart-stock-cum-pl');
+          if (cumCtx) {
+            activeCharts.push(new Chart(cumCtx, {
+              type: 'line',
+              data: {
+                labels,
+                datasets: [{
+                  label: '누적 실현손익 (만원)',
+                  data: cumPl,
+                  borderColor: '#3B82F6',
+                  backgroundColor: 'rgba(59, 130, 246, 0.12)',
+                  fill: true,
+                  tension: 0.25,
+                  pointRadius: 3.5,
+                  pointBackgroundColor: '#3B82F6'
+                }]
+              },
+              options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.parsed.y >= 0 ? '+' : ''}${c.parsed.y.toLocaleString()}만원` } } },
+                scales: {
+                  x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#64748B' } },
+                  y: { grid: { color: '#F1F5F9' }, ticks: { font: { size: 10 }, color: '#94A3B8', callback: v => v + '만' } }
+                }
+              }
+            }));
+          }
+
+          const barCtx = document.getElementById('chart-stock-monthly-pl');
+          if (barCtx) {
+            activeCharts.push(new Chart(barCtx, {
+              type: 'bar',
+              data: {
+                labels,
+                datasets: [{
+                  label: '월별 실현손익 (만원)',
+                  data: mPlMan,
+                  backgroundColor: mPlMan.map(v => v >= 0 ? '#C83E3B' : '#3B82F6'),
+                  borderRadius: 5,
+                  barPercentage: 0.65
+                }]
+              },
+              options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.parsed.y >= 0 ? '+' : ''}${c.parsed.y.toLocaleString()}만원` } } },
+                scales: {
+                  x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#64748B' } },
+                  y: { grid: { color: '#F1F5F9' }, ticks: { font: { size: 10 }, color: '#94A3B8', callback: v => v + '만' } }
+                }
+              }
+            }));
+          }
+        }
       }
 
       // ================= RENDER ORCHESTRATOR =================
@@ -1882,6 +2264,7 @@
         else if (state.activeTab === 'annual') container.innerHTML = renderAnnualTab();
         else if (state.activeTab === 'tax') container.innerHTML = renderTaxTab();
         else if (state.activeTab === 'goal') container.innerHTML = renderGoalTab();
+        else if (state.activeTab === 'stocks') container.innerHTML = renderStocksTab();
 
         if (window.lucide) lucide.createIcons();
         initTabCharts();
@@ -2026,6 +2409,43 @@
           saveState();
           render();
           showToast('보유 종목이 삭제되었습니다.');
+        }
+        else if (target.dataset.stockCurrency) {
+          state.stockCurrency = target.dataset.stockCurrency;
+          saveState();
+          render();
+        }
+        else if (target.dataset.stockSubview) {
+          state.stockSubView = target.dataset.stockSubview;
+          render();
+        }
+        else if (target.dataset.jumpStockMonth) {
+          state.stockSelectedMonth = Number(target.dataset.jumpStockMonth);
+          state.stockSelectedDay = null;
+          state.stockSubView = 'calendar';
+          render();
+        }
+        else if (target.dataset.stockMonthShift) {
+          let m = state.stockSelectedMonth + Number(target.dataset.stockMonthShift);
+          if (m < 1) m = 12;
+          if (m > 12) m = 1;
+          state.stockSelectedMonth = m;
+          state.stockSelectedDay = null;
+          render();
+        }
+        else if (target.dataset.selectStockDay) {
+          const d = Number(target.dataset.selectStockDay);
+          state.stockSelectedDay = state.stockSelectedDay === d ? null : d;
+          render();
+        }
+        else if (target.dataset.openTrade) {
+          openAddTradeModal(target.dataset.openTrade);
+        }
+        else if (target.dataset.deleteTrade) {
+          state.stockTrades = (state.stockTrades || []).filter(t => t.id !== target.dataset.deleteTrade);
+          saveState();
+          render();
+          showToast('매매 기록이 삭제되었습니다.');
         }
       });
 
@@ -2189,18 +2609,12 @@
         editModal.classList.remove('hidden');
         editModal.classList.add('flex');
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
-        document.getElementById('btn-choice-empty').addEventListener('click', () => {
-          const keepProxy = state.meritzProxyUrl || '';
-          state = createEmptyState();
-          state.meritzProxyUrl = keepProxy;
-          saveState();
-          closeEditModal();
-          render();
-          showToast('모든 데이터가 0원으로 초기화되었습니다.');
-        });
+        document.getElementById('btn-choice-empty').addEventListener('click', openClearConfirmModal);
         document.getElementById('btn-choice-sample').addEventListener('click', () => {
+          clearTimeout(autoSyncTimer);
+          setSupaConfig({ ...getSupaConfig(), autoSync: false });
           state = createDefaultState();
-          saveState();
+          saveState(true);
           closeEditModal();
           render();
           showToast('샘플 데이터로 복원되었습니다.');
@@ -2565,7 +2979,7 @@
       function openClearConfirmModal() {
         editTitle.textContent = '모든 데이터를 0원으로 초기화할까요?';
         editBody.innerHTML = `
-          <p class="text-xs text-slate-600 leading-relaxed">현재 들어있는 모든 샘플 가계부 내역과 자산 금액이 삭제되고 빈 상태로 시작합니다. 자동연동이 켜져 있다면 클라우드에도 빈 상태가 반영됩니다.</p>
+          <p class="text-xs text-slate-600 leading-relaxed">이 기기의 가계부 내역, 자산, 주식 거래 기록을 모두 비웁니다. 클라우드 백업은 유지되고 자동연동은 꺼집니다.</p>
           <div class="flex justify-end gap-2 pt-2">
             <button type="button" id="btn-cancel-clear" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">취소</button>
             <button type="button" id="btn-confirm-clear" class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700">네, 0원으로 비우기</button>
@@ -2573,13 +2987,15 @@
         `;
         document.getElementById('btn-cancel-clear').addEventListener('click', openPrivacyModal);
         document.getElementById('btn-confirm-clear').addEventListener('click', () => {
+          clearTimeout(autoSyncTimer);
+          setSupaConfig({ ...getSupaConfig(), autoSync: false });
           const keepProxy = state.meritzProxyUrl || '';
           state = createEmptyState();
           state.meritzProxyUrl = keepProxy;
-          saveState();
+          saveState(true);
           closeEditModal();
           render();
-          showToast('모든 샘플 데이터가 0원으로 초기화되었습니다.');
+          showToast('이 기기의 기록을 비웠습니다. 클라우드 백업은 유지됩니다.');
         });
       }
 
@@ -2637,6 +3053,63 @@
         });
       }
 
+      function openAddTradeModal(side) {
+        const isSell = side === 'sell';
+        const today = new Date().toISOString().slice(0, 10);
+        editTitle.textContent = isSell ? '매도 기록 추가 (실현손익)' : '매수 기록 추가';
+        editBody.innerHTML = `
+          <div class="space-y-2.5">
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">거래일</label>
+                <input type="date" id="tr-date" value="${today}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">종목명</label>
+                <input type="text" id="tr-name" placeholder="예: 테슬라 / 삼성전자" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">수량 (주)</label>
+                <input type="number" id="tr-qty" step="any" placeholder="10" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs num" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">체결 단가 (원)</label>
+                <input type="number" id="tr-price" placeholder="100000" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs num" />
+              </div>
+            </div>
+            ${isSell ? `
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">실현손익 (원, 손실이면 - 입력)</label>
+                <input type="number" id="tr-pl" placeholder="예: 350000 또는 -120000" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs num" />
+              </div>
+            ` : ''}
+          </div>
+          <div class="flex justify-end gap-2 pt-3">
+            <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">취소</button>
+            <button type="button" id="save-trade-btn" class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-900">저장</button>
+          </div>
+        `;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+        document.getElementById('save-trade-btn').addEventListener('click', () => {
+          const date = document.getElementById('tr-date').value;
+          const name = document.getElementById('tr-name').value.trim();
+          const qty = Number(document.getElementById('tr-qty').value);
+          const price = Number(document.getElementById('tr-price').value);
+          const realizedPl = isSell ? Number(document.getElementById('tr-pl').value || 0) : 0;
+          if (!date || !name || !qty) { showToast('거래일, 종목명, 수량을 입력해 주세요.'); return; }
+          if (!Array.isArray(state.stockTrades)) state.stockTrades = [];
+          state.stockTrades.push({ id: 'tr_' + Date.now(), date, side, name, ticker: '', qty, price: price || 0, realizedPl });
+          saveState();
+          closeEditModal();
+          render();
+          showToast(isSell ? '매도·실현손익이 기록되었습니다.' : '매수 기록이 추가되었습니다.');
+        });
+      }
+
       function openMeritzSyncModal() {
         editTitle.textContent = '메리츠증권 Open API 연동';
         editBody.innerHTML = `
@@ -2682,32 +3155,38 @@
             }
             const body = JSON.stringify(sameProject ? { syncId: cfg.syncId } : {});
             const res = await fetch(url, { method: 'POST', headers, body, redirect: 'error' });
-            if (res.status === 401 || res.status === 403) {
-              st.textContent = '메리츠 조회 인증에 실패했습니다. 자동연동·백업의 Legacy anon 키와 Edge Function 접근 권한을 확인해 주세요.';
-              st.className = 'text-[11px] font-semibold text-rose-600';
-              return;
-            }
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
-            if (!data || data.ok === false || data.error || (!Array.isArray(data.holdings) && !Array.isArray(data.transactions))) {
+            if (!data || data.ok === false || data.error || !Array.isArray(data.holdings)) {
               throw new Error('Invalid Meritz response');
             }
             if (Array.isArray(data.holdings)) {
               state.holdings = data.holdings;
               syncStockAssetFromHoldings();
             }
+            if (typeof data.deposit === 'number') {
+              state.meritzDeposit = data.deposit;
+            }
+            const now = new Date();
+            state.meritzSyncedAt = `${now.getFullYear()}.${now.getMonth()+1}.${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
             if (Array.isArray(data.transactions) && data.transactions.length) {
               const existingIds = new Set(state.transactions.map(t => t.id));
               data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
             }
-            if (Number.isFinite(data.deposit)) state.meritzDeposit = data.deposit;
+            if (Array.isArray(data.realizedTrades) && data.realizedTrades.length) {
+              if (!Array.isArray(state.stockTrades)) state.stockTrades = [];
+              const exTradeIds = new Set(state.stockTrades.map(t => t.id));
+              data.realizedTrades.forEach(t => { if (!exTradeIds.has(t.id)) state.stockTrades.push(t); });
+            }
             state.meritzProxyUrl = url;
             saveState();
             closeEditModal();
             render();
-            showToast('메리츠증권 데이터가 동기화되었습니다!');
+            showToast(data.transactions?.length || data.realizedTrades?.length
+              ? '메리츠증권 데이터가 동기화되었습니다.'
+              : '메리츠증권 잔고를 동기화했습니다.');
           } catch (err) {
-            st.textContent = '메리츠 조회에 실패했습니다. Edge Function의 배포 상태와 응답을 확인해 주세요.';
+            st.textContent = '메리츠 조회에 실패했습니다. Edge Function의 배포 상태와 접근 권한을 확인해 주세요.';
             st.className = 'text-[11px] font-semibold text-rose-600';
           } finally {
             runButton.disabled = false;
