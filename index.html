@@ -344,8 +344,24 @@
               { id: 'h3', text: '변동비 월 130만원 이내 관리', done: true },
               { id: 'h4', text: '연말정산 연금저축·IRP 600만원 채우기', done: false }
             ]
-          }
+          },
+          holdings: [],
+          meritzProxyUrl: ''
         };
+      }
+
+      function createEmptyState() {
+        const base = createDefaultState();
+        base.transactions = [];
+        base.goal.assets = base.goal.assets.map(a => ({ ...a, amount: 0 }));
+        base.goal.memo = '';
+        base.goal.habits = base.goal.habits.map(h => ({ ...h, done: false }));
+        base.holdings = [];
+        base.tax.creditCardSpend = 0;
+        base.tax.debitCashSpend = 0;
+        base.tax.marketTransitSpend = 0;
+        base.tax.pensionIrpDeposit = 0;
+        return base;
       }
 
       function loadState() {
@@ -354,6 +370,8 @@
           if (raw) {
             const parsed = JSON.parse(raw);
             if (parsed && Array.isArray(parsed.transactions)) {
+              if (!Array.isArray(parsed.holdings)) parsed.holdings = [];
+              if (typeof parsed.meritzProxyUrl !== 'string') parsed.meritzProxyUrl = '';
               return parsed;
             }
           }
@@ -1494,6 +1512,73 @@
             </div>
           </section>
 
+          <!-- Meritz Securities Holdings & Live Sync Card -->
+          <section class="card p-5 space-y-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm font-bold text-slate-900">보유 주식 현황 (메리츠증권 연동)</h3>
+                <div class="text-[11px] text-slate-400 mt-0.5">보유 종목·현재가·수익률을 관리하고 API로 동기화합니다</div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" data-action="add-holding" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold">+ 종목</button>
+                <button type="button" data-action="sync-meritz" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold">API 동기화</button>
+              </div>
+            </div>
+            ${(() => {
+              const list = Array.isArray(state.holdings) ? state.holdings : [];
+              if (!list.length) {
+                return `<div class="rounded-xl p-4 bg-slate-50 border border-dashed border-slate-200 text-center space-y-1.5">
+                  <div class="text-xs font-semibold text-slate-600">등록된 보유 주식이 없습니다</div>
+                  <div class="text-[11px] text-slate-400">상단 <strong>+ 종목</strong>으로 직접 입력하거나, <strong>API 동기화</strong>로 메리츠증권 잔고를 불러오세요.</div>
+                </div>`;
+              }
+              let totalEval = 0, totalCost = 0;
+              list.forEach(h => {
+                totalEval += (h.qty || 0) * (h.currentPrice || 0);
+                totalCost += (h.qty || 0) * (h.avgPrice || 0);
+              });
+              const totalPl = totalEval - totalCost;
+              const totalRet = totalCost > 0 ? (totalPl / totalCost) * 100 : 0;
+              return `
+                <div class="grid grid-cols-2 gap-2.5">
+                  <div class="rounded-xl p-3 bg-slate-50 border border-slate-200/70">
+                    <div class="text-[11px] text-slate-500">총 평가금액</div>
+                    <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${fmtWon(totalEval)}</div>
+                  </div>
+                  <div class="rounded-xl p-3 ${totalPl >= 0 ? 'bg-rose-50/70 border-rose-100' : 'bg-blue-50/70 border-blue-100'} border">
+                    <div class="text-[11px] text-slate-500">총 평가손익</div>
+                    <div class="text-sm font-extrabold num mt-0.5 ${totalPl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtSignedWon(totalPl)} (${totalRet >= 0 ? '+' : ''}${totalRet.toFixed(1)}%)</div>
+                  </div>
+                </div>
+                <div class="divide-y divide-slate-100">
+                  ${list.map(h => {
+                    const ev = (h.qty || 0) * (h.currentPrice || 0);
+                    const cost = (h.qty || 0) * (h.avgPrice || 0);
+                    const pl = ev - cost;
+                    const ret = cost > 0 ? (pl / cost) * 100 : 0;
+                    return `
+                      <div class="py-2.5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="text-xs font-bold text-slate-900 truncate">${h.name} <span class="text-[10px] font-normal text-slate-400">${h.ticker || ''}</span></div>
+                          <div class="text-[11px] text-slate-500 num">${h.qty}주 · 평단 ${fmtWon(h.avgPrice)} · 현재 ${fmtWon(h.currentPrice)}</div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                          <div class="text-right">
+                            <div class="text-xs font-bold num text-slate-900">${fmtWon(ev)}</div>
+                            <div class="text-[11px] font-semibold num ${pl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${pl >= 0 ? '+' : ''}${ret.toFixed(1)}%</div>
+                          </div>
+                          <button type="button" data-delete-holding="${h.id}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500">
+                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                          </button>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `;
+            })()}
+          </section>
+
           <!-- Goal Scenario Simulator & Multi-Line Chart -->
           <section class="card p-5 space-y-4">
             <h3 class="text-sm font-bold text-slate-900">목표 달성 시나리오 비교</h3>
@@ -1922,6 +2007,19 @@
           saveState();
           render();
         }
+        else if (target.dataset.action === 'add-holding') {
+          openAddHoldingModal();
+        }
+        else if (target.dataset.action === 'sync-meritz') {
+          openMeritzSyncModal();
+        }
+        else if (target.dataset.deleteHolding) {
+          state.holdings = (state.holdings || []).filter(h => h.id !== target.dataset.deleteHolding);
+          syncStockAssetFromHoldings();
+          saveState();
+          render();
+          showToast('보유 종목이 삭제되었습니다.');
+        }
       });
 
       // ================= MODALS =================
@@ -2063,12 +2161,43 @@
         });
       }
 
-      // Reset sample data button
+      // Reset button -> choose 0원 비우기 or 샘플 복원
       document.getElementById('btn-reset-data').addEventListener('click', () => {
-        state = createDefaultState();
-        saveState();
-        render();
-        showToast('샘플 데이터로 초기화되었습니다.');
+        editTitle.textContent = '데이터 초기화 선택';
+        editBody.innerHTML = `
+          <div class="space-y-2">
+            <button type="button" id="btn-choice-empty" class="w-full p-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-left">
+              <div class="text-xs font-bold text-rose-800">0원으로 완전 비우기 (내 기록 새로 시작)</div>
+              <div class="text-[11px] text-rose-600 mt-0.5">모든 샘플 내역과 자산을 0원으로 초기화합니다.</div>
+            </button>
+            <button type="button" id="btn-choice-sample" class="w-full p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left">
+              <div class="text-xs font-bold text-slate-800">샘플 데이터로 되돌리기</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">테스트용 2026년 가계부 샘플 데이터를 다시 불러옵니다.</div>
+            </button>
+          </div>
+          <div class="flex justify-end pt-2">
+            <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">취소</button>
+          </div>
+        `;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+        document.getElementById('btn-choice-empty').addEventListener('click', () => {
+          const keepProxy = state.meritzProxyUrl || '';
+          state = createEmptyState();
+          state.meritzProxyUrl = keepProxy;
+          saveState();
+          closeEditModal();
+          render();
+          showToast('모든 데이터가 0원으로 초기화되었습니다.');
+        });
+        document.getElementById('btn-choice-sample').addEventListener('click', () => {
+          state = createDefaultState();
+          saveState();
+          closeEditModal();
+          render();
+          showToast('샘플 데이터로 복원되었습니다.');
+        });
       });
 
       // ================= PRIVACY (PIN LOCK) & JSON BACKUP/RESTORE =================
@@ -2346,6 +2475,14 @@
             ` : ''}
           </div>
 
+          <div class="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200/80 flex items-center justify-between gap-2">
+            <div>
+              <div class="text-xs font-bold text-rose-800">샘플 데이터 비우기 (0원 초기화)</div>
+              <div class="text-[11px] text-rose-600 mt-0.5">모든 내역·자산을 0원으로 비우고 내 기록을 새로 시작합니다.</div>
+            </div>
+            <button type="button" id="btn-clear-all-data" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shrink-0">완전 초기화</button>
+          </div>
+
           <div class="flex justify-end pt-1">
             <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">닫기</button>
           </div>
@@ -2357,6 +2494,7 @@
         document.getElementById('btn-export-json').addEventListener('click', exportBackupJson);
         document.getElementById('btn-import-json').addEventListener('click', () => jsonImportInput.click());
         document.getElementById('btn-export-csv').addEventListener('click', exportCsvFile);
+        document.getElementById('btn-clear-all-data').addEventListener('click', openClearConfirmModal);
 
         const readFormCfg = () => ({
           url: document.getElementById('input-supa-url').value.trim(),
@@ -2407,6 +2545,151 @@
             showToast('PIN 잠금이 해제되었습니다.');
           });
         }
+      }
+
+      function syncStockAssetFromHoldings() {
+        const list = Array.isArray(state.holdings) ? state.holdings : [];
+        if (!list.length) return;
+        const totalEval = list.reduce((s, h) => s + Math.round((h.qty || 0) * (h.currentPrice || 0)), 0);
+        const stockAsset = state.goal.assets.find(a => a.id === 'stock');
+        if (stockAsset) stockAsset.amount = totalEval;
+      }
+
+      function openClearConfirmModal() {
+        editTitle.textContent = '모든 데이터를 0원으로 초기화할까요?';
+        editBody.innerHTML = `
+          <p class="text-xs text-slate-600 leading-relaxed">현재 들어있는 모든 샘플 가계부 내역과 자산 금액이 삭제되고 빈 상태로 시작합니다. 자동연동이 켜져 있다면 클라우드에도 빈 상태가 반영됩니다.</p>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" id="btn-cancel-clear" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">취소</button>
+            <button type="button" id="btn-confirm-clear" class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700">네, 0원으로 비우기</button>
+          </div>
+        `;
+        document.getElementById('btn-cancel-clear').addEventListener('click', openPrivacyModal);
+        document.getElementById('btn-confirm-clear').addEventListener('click', () => {
+          const keepProxy = state.meritzProxyUrl || '';
+          state = createEmptyState();
+          state.meritzProxyUrl = keepProxy;
+          saveState();
+          closeEditModal();
+          render();
+          showToast('모든 샘플 데이터가 0원으로 초기화되었습니다.');
+        });
+      }
+
+      function openAddHoldingModal() {
+        editTitle.textContent = '보유 주식 추가';
+        editBody.innerHTML = `
+          <div class="space-y-2.5">
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">종목명</label>
+                <input type="text" id="h-name" placeholder="예: 삼성전자" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">종목코드/티커</label>
+                <input type="text" id="h-ticker" placeholder="예: 005930 / AAPL" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+              </div>
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">보유수량</label>
+                <input type="number" id="h-qty" step="any" placeholder="10" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs num" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">평균단가(원)</label>
+                <input type="number" id="h-avg" placeholder="65000" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs num" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">현재가(원)</label>
+                <input type="number" id="h-cur" placeholder="72000" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs num" />
+              </div>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-3">
+            <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">취소</button>
+            <button type="button" id="save-holding-btn" class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-slate-900">추가하기</button>
+          </div>
+        `;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+        document.getElementById('save-holding-btn').addEventListener('click', () => {
+          const name = document.getElementById('h-name').value.trim();
+          const ticker = document.getElementById('h-ticker').value.trim();
+          const qty = Number(document.getElementById('h-qty').value);
+          const avgPrice = Number(document.getElementById('h-avg').value);
+          const currentPrice = Number(document.getElementById('h-cur').value);
+          if (!name || !qty) { showToast('종목명과 보유수량을 입력해 주세요.'); return; }
+          if (!Array.isArray(state.holdings)) state.holdings = [];
+          state.holdings.push({ id: 'h_' + Date.now(), name, ticker, qty, avgPrice: avgPrice || 0, currentPrice: currentPrice || avgPrice || 0 });
+          syncStockAssetFromHoldings();
+          saveState();
+          closeEditModal();
+          render();
+          showToast('보유 주식이 추가되었습니다.');
+        });
+      }
+
+      function openMeritzSyncModal() {
+        editTitle.textContent = '메리츠증권 Open API 연동';
+        editBody.innerHTML = `
+          <div class="space-y-3">
+            <div class="rounded-xl p-3 bg-blue-50/80 border border-blue-100 text-[11px] text-slate-700 leading-relaxed">
+              증권사 API는 보안(App Secret 보호 및 CORS)상 브라우저에서 직접 호출할 수 없어 <strong>Supabase Edge Function 주소</strong>를 거쳐 안전하게 잔고·현재가·거래내역을 불러옵니다.
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Supabase Edge Function URL</label>
+              <input type="url" id="input-meritz-proxy" value="${state.meritzProxyUrl || ''}" placeholder="https://xxxx.supabase.co/functions/v1/meritz-sync" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+            </div>
+            <div id="meritz-sync-status" class="text-[11px] text-slate-500"></div>
+            <div class="flex justify-end gap-2 pt-1">
+              <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">닫기</button>
+              <button type="button" id="btn-run-meritz-sync" class="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700">잔고·거래내역 불러오기</button>
+            </div>
+          </div>
+        `;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+        document.getElementById('btn-run-meritz-sync').addEventListener('click', async () => {
+          const url = document.getElementById('input-meritz-proxy').value.trim();
+          const st = document.getElementById('meritz-sync-status');
+          if (!url.startsWith('https://')) {
+            st.textContent = 'https:// 로 시작하는 Supabase Edge Function 주소를 입력해 주세요.';
+            st.className = 'text-[11px] font-semibold text-rose-600';
+            return;
+          }
+          state.meritzProxyUrl = url;
+          saveState();
+          st.textContent = '메리츠증권 데이터를 불러오는 중...';
+          st.className = 'text-[11px] font-semibold text-blue-600';
+          try {
+            const cfg = getSupaConfig();
+            const headers = { 'Content-Type': 'application/json' };
+            if (cfg.anonKey) {
+              headers['apikey'] = cfg.anonKey;
+              headers['Authorization'] = `Bearer ${cfg.anonKey}`;
+            }
+            const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ syncId: cfg.syncId }) });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+            if (Array.isArray(data.holdings)) {
+              state.holdings = data.holdings;
+              syncStockAssetFromHoldings();
+            }
+            if (Array.isArray(data.transactions) && data.transactions.length) {
+              const existingIds = new Set(state.transactions.map(t => t.id));
+              data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
+            }
+            saveState();
+            closeEditModal();
+            render();
+            showToast('메리츠증권 잔고·거래내역이 동기화되었습니다!');
+          } catch (err) {
+            st.textContent = '연동 실패: Edge Function 배포 상태와 메리츠 App Key/Secret 설정을 확인해 주세요.';
+            st.className = 'text-[11px] font-semibold text-rose-600';
+          }
+        });
       }
 
       document.getElementById('btn-privacy-settings').addEventListener('click', openPrivacyModal);
