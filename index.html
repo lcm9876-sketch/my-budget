@@ -11,6 +11,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23162D66'/><text x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-size='34' font-weight='bold'>₩</text></svg>" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap');
@@ -401,26 +402,103 @@
       let activeCharts = [];
 
       const DEFAULT_SUPABASE_URL = 'https://qqazflhuuqtzdurgcjyo.supabase.co';
+      const DEFAULT_SUPABASE_PUBLIC_KEY = 'sb_publishable_fmPrcy7R2bCLcxQsZLu_0w_APCay7bB';
       const DEFAULT_MERITZ_URL = DEFAULT_SUPABASE_URL + '/functions/v1/bright-task';
       const SUPA_CFG_KEY = 'smart_finance_supabase_cfg_v1';
       const LAST_SAVED_KEY = 'smart_finance_last_saved_v1';
       const LOCAL_TS_KEY = 'smart_finance_local_ts_v1';
       let autoSyncTimer = null;
+      let budgetAuthClient;
+      let budgetAuthKey;
+
+      function getBudgetAuth(cfg = getSupaConfig()) {
+        if (!window.supabase || !cfg.anonKey || cfg.url !== DEFAULT_SUPABASE_URL) return null;
+        if (budgetAuthKey !== cfg.anonKey) {
+          budgetAuthKey = cfg.anonKey;
+          budgetAuthClient = window.supabase.createClient(DEFAULT_SUPABASE_URL, cfg.anonKey);
+        }
+        return budgetAuthClient;
+      }
+
+      async function getBudgetAccessToken(cfg) {
+        const client = getBudgetAuth(cfg);
+        if (!client) return null;
+        const { data } = await client.auth.getSession();
+        return data.session?.access_token || null;
+      }
+
+      function openBudgetLoginModal() {
+        const cfg = getSupaConfig();
+        const client = getBudgetAuth(cfg);
+        if (!client) {
+          openPrivacyModal();
+          document.getElementById('cloud-sync-status').textContent = '가계부의 기본 Supabase 프로젝트 주소를 확인해 주세요.';
+          return;
+        }
+        editTitle.textContent = '가계부 이메일 로그인';
+        editBody.innerHTML = `
+          <form id="budget-login-form" class="space-y-3">
+            <label class="block text-xs font-semibold" for="budget-login-email">본인 이메일</label>
+            <input id="budget-login-email" type="email" autocomplete="email" required class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+            <div id="budget-login-status" role="status" class="text-xs text-slate-600"></div>
+            <div class="flex justify-end gap-2">
+              <button id="budget-login-close" type="button" class="rounded-xl bg-slate-100 px-3 py-2 text-xs">닫기</button>
+              <button id="budget-sign-out" type="button" hidden class="rounded-xl bg-slate-100 px-3 py-2 text-xs">로그아웃</button>
+              <button id="budget-login-send" type="submit" class="rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white">로그인 링크 보내기</button>
+            </div>
+          </form>`;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        const input = document.getElementById('budget-login-email');
+        const send = document.getElementById('budget-login-send');
+        const status = document.getElementById('budget-login-status');
+        const signOut = document.getElementById('budget-sign-out');
+        document.getElementById('budget-login-close').addEventListener('click', closeEditModal);
+        client.auth.getSession().then(({ data }) => {
+          if (!data.session) return;
+          input.value = data.session.user.email || '';
+          input.disabled = true;
+          send.hidden = true;
+          signOut.hidden = false;
+          status.textContent = '로그인되어 있습니다.';
+        });
+        signOut.addEventListener('click', async () => {
+          await client.auth.signOut({ scope: 'local' });
+          closeEditModal();
+          showToast('이 기기에서 로그아웃했습니다.');
+        });
+        document.getElementById('budget-login-form').addEventListener('submit', async event => {
+          event.preventDefault();
+          send.disabled = true;
+          try {
+            const { error } = await client.auth.signInWithOtp({
+              email: input.value.trim(),
+              options: { shouldCreateUser: false, emailRedirectTo: 'https://lcm9876-sketch.github.io/my-budget/' }
+            });
+            status.textContent = error
+              ? '메일을 보내지 못했습니다. 등록된 이메일과 받은 편지함을 확인하고 잠시 뒤 다시 시도해 주세요.'
+              : '가계부를 사용할 기기의 브라우저에서 메일의 로그인 링크를 여세요.';
+          } finally {
+            send.disabled = false;
+          }
+        });
+      }
 
       function getSupaConfig() {
         try {
           const raw = localStorage.getItem(SUPA_CFG_KEY);
           if (raw) {
             const p = JSON.parse(raw);
+            const url = (p.url || '').trim().replace(/\/+$/, '') || DEFAULT_SUPABASE_URL;
             return {
-              url: (p.url || '').trim().replace(/\/+$/, '') || DEFAULT_SUPABASE_URL,
-              anonKey: (p.anonKey || '').trim(),
+              url,
+              anonKey: (p.anonKey || '').trim() || (url === DEFAULT_SUPABASE_URL ? DEFAULT_SUPABASE_PUBLIC_KEY : ''),
               syncId: (p.syncId || '').trim(),
               autoSync: Boolean(p.autoSync)
             };
           }
         } catch (e) {}
-        return { url: DEFAULT_SUPABASE_URL, anonKey: '', syncId: '', autoSync: false };
+        return { url: DEFAULT_SUPABASE_URL, anonKey: DEFAULT_SUPABASE_PUBLIC_KEY, syncId: '', autoSync: false };
       }
 
       function setSupaConfig(cfg) {
@@ -1579,7 +1657,7 @@
                     return `
                       <div class="py-2.5 flex items-center justify-between gap-2">
                         <div class="min-w-0">
-                          <div class="text-xs font-bold text-slate-900 truncate">${h.name} <span class="text-[10px] font-normal text-slate-400">${h.ticker || ''}</span></div>
+                          <div class="text-xs font-bold text-slate-900 truncate">${displayText(h.name)} <span class="text-[10px] font-normal text-slate-400">${displayText(h.ticker)}</span></div>
                           <div class="text-[11px] text-slate-500 num">${h.qty}주 · 평단 ${fmtWon(h.avgPrice)} · 현재 ${fmtWon(h.currentPrice)}</div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
@@ -1696,6 +1774,21 @@
       }
 
       // ================= TAB 6: 내 주식 (매매 성과 리포트 & 계좌 자산) =================
+      function displayText(value) {
+        return String(value ?? '').replace(/[&<>"']/g, character => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[character]);
+      }
+
+      function fmtTradePrice(trade, amount) {
+        if (!trade.currency || trade.currency === 'KRW') return fmtStockMoney(amount);
+        try {
+          return new Intl.NumberFormat('ko-KR', { style: 'currency', currency: trade.currency }).format(amount);
+        } catch {
+          return Number(amount).toLocaleString('ko-KR');
+        }
+      }
+
       function fmtStockMoney(krwAmount) {
         const val = Number(krwAmount) || 0;
         if (state.stockCurrency === 'USD') {
@@ -1842,7 +1935,7 @@
                     return `
                       <div class="py-2.5 flex items-center justify-between">
                         <div>
-                          <div class="text-xs font-bold text-slate-900">${r.name} <span class="text-[10px] text-slate-400">${r.ticker}</span></div>
+                          <div class="text-xs font-bold text-slate-900">${displayText(r.name)} <span class="text-[10px] text-slate-400">${displayText(r.ticker)}</span></div>
                           <div class="text-[11px] text-slate-500">거래 ${r.count}건 · 승률 ${winRate}%</div>
                         </div>
                         <span class="text-xs font-extrabold num ${r.pl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(r.pl)}</span>
@@ -1910,6 +2003,7 @@
               </div>
               <div class="text-right text-[11px] text-slate-400">
                 ${state.meritzSyncedAt ? `동기화 · ${state.meritzSyncedAt}` : '메리츠 동기화 대기'}
+                ${(state.meritzSyncWarnings || []).map(warning => `<div class="text-[11px] text-amber-700">${displayText(warning)}</div>`).join('')}
               </div>
             </div>
           </section>
@@ -1951,7 +2045,7 @@
                   return `
                     <div class="py-3 flex items-center justify-between gap-2">
                       <div class="min-w-0">
-                        <div class="text-xs font-bold text-slate-900 truncate">${h.name} <span class="text-[10px] font-normal text-slate-400">${h.ticker || ''} · 비중 ${weight.toFixed(1)}%</span></div>
+                        <div class="text-xs font-bold text-slate-900 truncate">${displayText(h.name)} <span class="text-[10px] font-normal text-slate-400">${displayText(h.ticker)} · 비중 ${weight.toFixed(1)}%</span></div>
                         <div class="text-[11px] text-slate-500 num mt-0.5">${h.qty}주 · 평단 ${fmtStockMoney(h.avgPrice)} · 현재 ${fmtStockMoney(h.currentPrice)}</div>
                       </div>
                       <div class="flex items-center gap-2 shrink-0">
@@ -1979,16 +2073,16 @@
           <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
             <div class="min-w-0">
               <div class="flex items-center gap-1.5">
-                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${isSell ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}">${isSell ? '매도' : '매수'}</span>
-                <span class="text-xs font-bold text-slate-900 truncate">${t.name}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${isSell ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}">${t.summary ? '실현손익' : isSell ? '매도' : '매수'}</span>
+                <span class="text-xs font-bold text-slate-900 truncate">${displayText(t.name)}</span>
               </div>
-              <div class="text-[11px] text-slate-500 num mt-0.5">${t.date} · ${t.qty}주 @ ${fmtStockMoney(t.price)}</div>
+              <div class="text-[11px] text-slate-500 num mt-0.5">${displayText(t.date)}${t.summary ? ' · 메리츠 집계' : ` · ${Number(t.qty)}주 @ ${fmtTradePrice(t, t.price)}`}</div>
             </div>
             <div class="flex items-center gap-2 shrink-0 ml-2">
               <div class="text-right">
-                ${pl !== 0 ? `<div class="text-xs font-extrabold num ${pl > 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(pl)}</div>` : `<div class="text-xs font-bold num text-slate-700">${fmtStockMoney((t.qty || 0) * (t.price || 0))}</div>`}
+                ${pl !== 0 ? `<div class="text-xs font-extrabold num ${pl > 0 ? 'text-rose-600' : 'text-blue-600'}">${fmtStockSigned(pl)}</div>` : `<div class="text-xs font-bold num text-slate-700">${fmtTradePrice(t, (t.qty || 0) * (t.price || 0))}</div>`}
               </div>
-              <button type="button" data-delete-trade="${t.id}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500">
+              <button type="button" data-delete-trade="${displayText(t.id)}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500">
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               </button>
             </div>
@@ -2742,13 +2836,19 @@
           statusEl.className = 'text-[11px] font-semibold text-blue-600';
         }
         try {
+          const token = cfg.url === DEFAULT_SUPABASE_URL ? await getBudgetAccessToken(cfg) : cfg.anonKey;
+          if (!token) {
+            updateSyncBadge('error');
+            if (statusEl) statusEl.textContent = '백업을 저장하려면 가계부 이메일 로그인을 해 주세요.';
+            return;
+          }
           const endpoint = `${cfg.url}/rest/v1/finance_backups`;
           const res = await fetch(endpoint, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'apikey': cfg.anonKey,
-              'Authorization': `Bearer ${cfg.anonKey}`,
+              'Authorization': `Bearer ${token}`,
               'Prefer': 'resolution=merge-duplicates'
             },
             body: JSON.stringify({
@@ -2787,12 +2887,18 @@
           statusEl.className = 'text-[11px] font-semibold text-blue-600';
         }
         try {
+          const token = cfg.url === DEFAULT_SUPABASE_URL ? await getBudgetAccessToken(cfg) : cfg.anonKey;
+          if (!token) {
+            updateSyncBadge('error');
+            if (statusEl) statusEl.textContent = '백업을 불러오려면 가계부 이메일 로그인을 해 주세요.';
+            return;
+          }
           const endpoint = `${cfg.url}/rest/v1/finance_backups?id=eq.${encodeURIComponent(cfg.syncId)}&select=data,updated_at`;
           const res = await fetch(endpoint, {
             method: 'GET',
             headers: {
               'apikey': cfg.anonKey,
-              'Authorization': `Bearer ${cfg.anonKey}`
+              'Authorization': `Bearer ${token}`
             }
           });
           if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -2843,7 +2949,7 @@
           <div class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 space-y-2.5">
             <div class="flex items-center justify-between">
               <div>
-                <div class="text-xs font-bold text-slate-900">1. Supabase 클라우드 자동연동 (구글 계정 불필요)</div>
+                <div class="text-xs font-bold text-slate-900">1. Supabase 클라우드 자동연동</div>
                 <div class="text-[11px] text-slate-600 mt-0.5">내역을 바꿀 때마다 자동 저장되고, 다른 기기에서 열면 자동 불러오기됩니다.</div>
               </div>
               <label class="inline-flex items-center gap-1.5 cursor-pointer shrink-0 ml-2">
@@ -2852,15 +2958,16 @@
               </label>
             </div>
             <div class="space-y-1.5">
-              <input type="url" id="input-supa-url" value="${cfg.url}" placeholder="Project URL (https://xxxx.supabase.co)" class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-              <input type="password" id="input-supa-key" value="${cfg.anonKey}" placeholder="Anon Public Key (eyJhbG...)" class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-              <input type="text" id="input-supa-id" value="${cfg.syncId}" placeholder="나만의 동기화 키 (예: my-secret-2026)" class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              <input type="url" id="input-supa-url" value="${displayText(cfg.url)}" placeholder="Project URL (https://xxxx.supabase.co)" class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              <input type="password" id="input-supa-key" value="${displayText(cfg.anonKey)}" placeholder="Anon Public Key (eyJhbG...)" class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              <input type="text" id="input-supa-id" value="${displayText(cfg.syncId)}" placeholder="나만의 동기화 키 (예: my-secret-2026)" class="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             </div>
             <div class="grid grid-cols-3 gap-1.5">
               <button type="button" id="btn-save-supa" class="py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">설정 저장</button>
               <button type="button" id="btn-cloud-upload" class="py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">지금 저장</button>
               <button type="button" id="btn-cloud-download" class="py-2 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-800 text-[11px] font-bold">불러오기</button>
             </div>
+            <button type="button" id="btn-budget-auth" class="w-full py-2 rounded-xl border border-emerald-300 bg-white text-emerald-800 text-[11px] font-bold">가계부 이메일 로그인</button>
             <div id="cloud-sync-status" class="text-[11px] text-slate-500"></div>
           </div>
 
@@ -2924,6 +3031,10 @@
           autoSync: document.getElementById('chk-auto-sync').checked
         });
         const syncStatus = document.getElementById('cloud-sync-status');
+        document.getElementById('btn-budget-auth').addEventListener('click', () => {
+          setSupaConfig(readFormCfg());
+          openBudgetLoginModal();
+        });
 
         document.getElementById('btn-save-supa').addEventListener('click', () => {
           const nextCfg = readFormCfg();
@@ -3132,7 +3243,8 @@
         editModal.classList.add('flex');
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
         const proxyInput = document.getElementById('input-meritz-proxy');
-        proxyInput.value = state.meritzProxyUrl || DEFAULT_MERITZ_URL;
+        proxyInput.value = DEFAULT_MERITZ_URL;
+        proxyInput.readOnly = true;
         const runButton = document.getElementById('btn-run-meritz-sync');
         runButton.addEventListener('click', async () => {
           const url = proxyInput.value.trim();
@@ -3147,14 +3259,25 @@
           st.className = 'text-[11px] font-semibold text-blue-600';
           try {
             const cfg = getSupaConfig();
-            const headers = { 'Content-Type': 'application/json' };
-            const sameProject = new URL(url).origin === new URL(cfg.url).origin;
-            if (sameProject && cfg.anonKey) {
-              headers['apikey'] = cfg.anonKey;
-              headers['Authorization'] = `Bearer ${cfg.anonKey}`;
+            if (url !== DEFAULT_MERITZ_URL) {
+              st.textContent = '가계부 프로젝트의 메리츠 조회 주소를 확인해 주세요.';
+              return;
             }
-            const body = JSON.stringify(sameProject ? { syncId: cfg.syncId } : {});
-            const res = await fetch(url, { method: 'POST', headers, body, redirect: 'error' });
+            const token = await getBudgetAccessToken(cfg);
+            if (!token) {
+              openBudgetLoginModal();
+              return;
+            }
+            const headers = {
+              'Content-Type': 'application/json',
+              'apikey': cfg.anonKey,
+              'Authorization': `Bearer ${token}`
+            };
+            const res = await fetch(DEFAULT_MERITZ_URL, { method: 'POST', headers, body: '{}', redirect: 'error' });
+            if (res.status === 401 || res.status === 403) {
+              st.textContent = '메리츠 조회 권한이 있는 본인 이메일로 로그인해 주세요.';
+              return;
+            }
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (!data || data.ok === false || data.error || !Array.isArray(data.holdings)) {
@@ -3173,18 +3296,18 @@
               const existingIds = new Set(state.transactions.map(t => t.id));
               data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
             }
-            if (Array.isArray(data.realizedTrades) && data.realizedTrades.length) {
-              if (!Array.isArray(state.stockTrades)) state.stockTrades = [];
-              const exTradeIds = new Set(state.stockTrades.map(t => t.id));
-              data.realizedTrades.forEach(t => { if (!exTradeIds.has(t.id)) state.stockTrades.push(t); });
-            }
+            const importedTrades = [...(data.stockTrades || []), ...(data.realizedTrades || [])];
+            const savedTrades = new Map((state.stockTrades || []).map(trade => [trade.id, trade]));
+            importedTrades.forEach(trade => savedTrades.set(trade.id, trade));
+            state.stockTrades = [...savedTrades.values()];
+            state.meritzSyncWarnings = Array.isArray(data.warnings) ? data.warnings.map(String) : [];
             state.meritzProxyUrl = url;
             saveState();
             closeEditModal();
             render();
-            showToast(data.transactions?.length || data.realizedTrades?.length
-              ? '메리츠증권 데이터가 동기화되었습니다.'
-              : '메리츠증권 잔고를 동기화했습니다.');
+            showToast(state.meritzSyncWarnings.length
+              ? '메리츠 잔고를 동기화했습니다. 일부 내역은 조회하지 못했습니다.'
+              : '메리츠증권 데이터가 동기화되었습니다.');
           } catch (err) {
             st.textContent = '메리츠 조회에 실패했습니다. Edge Function의 배포 상태와 접근 권한을 확인해 주세요.';
             st.className = 'text-[11px] font-semibold text-rose-600';
@@ -3203,6 +3326,7 @@
         lockAppNow();
       }
       const initCfg = getSupaConfig();
+      getBudgetAuth(initCfg);
       if (initCfg.autoSync && initCfg.url.startsWith('https://') && initCfg.anonKey && initCfg.syncId) {
         pullFromSupabase(initCfg, null, true);
       }
