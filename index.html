@@ -1820,6 +1820,17 @@
         const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
         const year = stockReportYear();
         const yearTrades = trades.filter(t => String(t.date || '').startsWith(String(year)));
+        const realizedBreakdown = { us: 0, domestic: 0, other: 0 };
+        yearTrades.forEach(trade => {
+          const source = isMeritzRealized(trade)
+            ? String(trade.id).startsWith('meritz_foreign_pl_') ? 'us' : 'domestic'
+            : 'other';
+          realizedBreakdown[source] += Number(trade.realizedPl || 0);
+        });
+        const usPeriod = state.meritzUsProfitPeriods?.[year];
+        const hasUsPeriodTotal = Number.isFinite(usPeriod?.realized);
+        const hasUsDetailTotal = Number.isFinite(usPeriod?.detailTotal);
+        const usPeriodGap = hasUsPeriodTotal && hasUsDetailTotal ? usPeriod.realized - usPeriod.detailTotal : null;
         const reportYears = [...new Set([year, new Date().getFullYear(), ...trades.map(t => Number(String(t.date || '').slice(0, 4))).filter(y => y >= 1900)])].sort((a, b) => b - a);
         const meritzHistory = trades.filter(isMeritzRealized);
         const meritzLifetimePl = meritzHistory.reduce((total, row) => total + Number(row.realizedPl || 0), 0);
@@ -2028,13 +2039,35 @@
                 ${reportYears.map(option => `<option value="${option}" ${option === year ? 'selected' : ''}>${option}년</option>`).join('')}
               </select>
             </div>
-            <div class="text-xs text-blue-200 mt-3">${year}년 실현손익</div>
+            <div class="text-xs text-blue-200 mt-3">${year}년 가계부 거래기록 합계</div>
             <div class="text-3xl font-extrabold num mt-1 tracking-tight">${fmtStockSigned(totalRealizedPl)}</div>
             <div class="text-[11px] text-blue-200 mt-2">${year}년 1월 ~ ${year}년 12월 · 총 ${yearTrades.length}건</div>
+            <dl class="mt-3 grid grid-cols-3 gap-2 text-[11px] text-blue-200">
+              <div><dt>메리츠 미국</dt><dd class="mt-0.5 font-bold text-white num">${fmtStockSigned(realizedBreakdown.us)}</dd></div>
+              <div><dt>메리츠 국내</dt><dd class="mt-0.5 font-bold text-white num">${fmtStockSigned(realizedBreakdown.domestic)}</dd></div>
+              <div><dt>직접 입력·기타</dt><dd class="mt-0.5 font-bold text-white num">${fmtStockSigned(realizedBreakdown.other)}</dd></div>
+            </dl>
             ${meritzHistory.length ? `<div class="mt-3 border-t border-white/20 pt-3 text-xs text-blue-200">
-              메리츠 누적 실현손익 <strong class="ml-1 text-white">${fmtStockSigned(meritzLifetimePl)}</strong>
+              메리츠 누적 거래기록 합계 <strong class="ml-1 text-white">${fmtStockSigned(meritzLifetimePl)}</strong>
               <div class="mt-1">첫 기록 ${displayText(firstMeritzDate)} · 국내·미국주식</div>
             </div>` : ''}
+          </section>
+
+          <section class="card p-4 space-y-3" aria-label="메리츠 미국주식 기간별 손익">
+            <div>
+              <h4 class="text-sm font-bold text-slate-900">메리츠 미국주식 기간별 손익</h4>
+              ${usPeriod ? `<p class="mt-1 text-xs text-slate-600">${displayText(usPeriod.from)} ~ ${displayText(usPeriod.to)} · 원화</p>` : ''}
+            </div>
+            ${usPeriod ? `
+              <dl class="grid grid-cols-2 gap-3 text-xs text-slate-600">
+                <div><dt>API 기간별 실현손익</dt><dd class="mt-0.5 font-bold text-slate-900 num">${hasUsPeriodTotal ? fmtSignedWon(usPeriod.realized) : '미제공'}</dd></div>
+                <div><dt>API 상세 거래 합계</dt><dd class="mt-0.5 font-bold text-slate-900 num">${hasUsDetailTotal ? fmtSignedWon(usPeriod.detailTotal) : '미조회'}</dd></div>
+                <div><dt>원화 매매손익</dt><dd class="mt-0.5 font-semibold text-slate-900 num">${Number.isFinite(usPeriod.trading) ? fmtSignedWon(usPeriod.trading) : '미제공'}</dd></div>
+                <div><dt>원화 환차손익</dt><dd class="mt-0.5 font-semibold text-slate-900 num">${Number.isFinite(usPeriod.fx) ? fmtSignedWon(usPeriod.fx) : '미제공'}</dd></div>
+              </dl>
+              ${usPeriodGap ? `<p class="text-xs text-amber-800">API 기간 합계와 상세 합계의 차이 ${fmtSignedWon(usPeriodGap)}</p>` : ''}
+              ${usPeriod.detailComplete === false ? '<p class="text-xs text-amber-800">상세 거래를 일부 조회하지 못했습니다.</p>' : ''}
+            ` : '<p class="text-xs text-slate-600">메리츠 동기화 후 선택한 연도의 API 기간 합계를 확인할 수 있습니다.</p>'}
           </section>
 
           <!-- 3 Sub-Tabs: 손익 추이 / 매매 달력 / 종목별 복기 -->
@@ -3298,7 +3331,8 @@
               'apikey': cfg.anonKey,
               'Authorization': `Bearer ${token}`
             };
-            const res = await fetch(DEFAULT_MERITZ_URL, { method: 'POST', headers, body: '{}', redirect: 'error' });
+            const body = JSON.stringify({ reportYear: stockReportYear() });
+            const res = await fetch(DEFAULT_MERITZ_URL, { method: 'POST', headers, body, redirect: 'error' });
             if (res.status === 401 || res.status === 403) {
               st.textContent = '메리츠 조회 권한이 있는 본인 이메일로 로그인해 주세요.';
               return;
@@ -3331,6 +3365,10 @@
             }).map(trade => [trade.id, trade]));
             importedTrades.forEach(trade => savedTrades.set(trade.id, trade));
             state.stockTrades = [...savedTrades.values()];
+            const period = data.usProfitPeriod;
+            if (typeof period?.from === 'string' && /^[0-9]{4}-01-01$/.test(period.from)) {
+              state.meritzUsProfitPeriods = { ...state.meritzUsProfitPeriods, [period.from.slice(0, 4)]: period };
+            }
             state.meritzSyncWarnings = Array.isArray(data.warnings) ? data.warnings.map(String) : [];
             state.meritzProxyUrl = url;
             saveState();
