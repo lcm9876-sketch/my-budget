@@ -1807,11 +1807,23 @@
         return fmtSignedWon(val);
       }
 
+      function stockReportYear() {
+        return Number(state.stockReportYear) || state.selectedYear;
+      }
+
+      function isMeritzRealized(trade) {
+        return trade.summary && /^meritz_(domestic|foreign)_pl_/.test(String(trade.id));
+      }
+
       function renderStocksTab() {
         const holdings = Array.isArray(state.holdings) ? state.holdings : [];
         const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
-        const year = state.selectedYear;
+        const year = stockReportYear();
         const yearTrades = trades.filter(t => String(t.date || '').startsWith(String(year)));
+        const reportYears = [...new Set([year, new Date().getFullYear(), ...trades.map(t => Number(String(t.date || '').slice(0, 4))).filter(y => y >= 1900)])].sort((a, b) => b - a);
+        const meritzHistory = trades.filter(isMeritzRealized);
+        const meritzLifetimePl = meritzHistory.reduce((total, row) => total + Number(row.realizedPl || 0), 0);
+        const firstMeritzDate = meritzHistory.map(row => row.date).sort()[0];
 
         let stockCost = 0, stockEval = 0;
         holdings.forEach(h => {
@@ -2012,11 +2024,17 @@
           <section class="navy-hero rounded-2xl p-5 text-white shadow-md">
             <div class="flex items-center justify-between text-xs text-blue-200">
               <span class="font-bold text-white">매매 성과 리포트</span>
-              <span>${state.stockCurrency} · 국내·미국주식</span>
+              <select id="stock-report-year" aria-label="실현손익 조회 연도" class="rounded-md border border-white/40 bg-slate-900 px-2 py-1 text-xs text-white">
+                ${reportYears.map(option => `<option value="${option}" ${option === year ? 'selected' : ''}>${option}년</option>`).join('')}
+              </select>
             </div>
             <div class="text-xs text-blue-200 mt-3">${year}년 실현손익</div>
             <div class="text-3xl font-extrabold num mt-1 tracking-tight">${fmtStockSigned(totalRealizedPl)}</div>
             <div class="text-[11px] text-blue-200 mt-2">${year}년 1월 ~ ${year}년 12월 · 총 ${yearTrades.length}건</div>
+            ${meritzHistory.length ? `<div class="mt-3 border-t border-white/20 pt-3 text-xs text-blue-200">
+              메리츠 누적 실현손익 <strong class="ml-1 text-white">${fmtStockSigned(meritzLifetimePl)}</strong>
+              <div class="mt-1">첫 기록 ${displayText(firstMeritzDate)} · 국내·미국주식</div>
+            </div>` : ''}
           </section>
 
           <!-- 3 Sub-Tabs: 손익 추이 / 매매 달력 / 종목별 복기 -->
@@ -2274,7 +2292,7 @@
           }
         }
         if (state.activeTab === 'stocks' && state.stockSubView === 'trend') {
-          const year = state.selectedYear;
+          const year = stockReportYear();
           const trades = (Array.isArray(state.stockTrades) ? state.stockTrades : []).filter(t => String(t.date || '').startsWith(String(year)));
           const monthlyPl = Array(12).fill(0);
           trades.forEach(t => {
@@ -2770,6 +2788,13 @@
       }
 
       const jsonImportInput = document.getElementById('json-import-input');
+      document.addEventListener('change', event => {
+        if (event.target.id !== 'stock-report-year') return;
+        state.stockReportYear = Number(event.target.value);
+        saveState(true);
+        render();
+      });
+
       jsonImportInput.addEventListener('change', e => {
         const file = e.target.files && e.target.files[0];
         if (!file) return;
@@ -3297,7 +3322,13 @@
               data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
             }
             const importedTrades = [...(data.stockTrades || []), ...(data.realizedTrades || [])];
-            const savedTrades = new Map((state.stockTrades || []).map(trade => [trade.id, trade]));
+            const summaries = new Set((data.realizedTrades || []).filter(isMeritzRealized).map(trade => trade.id));
+            const savedTrades = new Map((state.stockTrades || []).filter(trade => {
+              if (!isMeritzRealized(trade)) return true;
+              const recordId = String(trade.id);
+              const prefix = recordId.slice(0, recordId.lastIndexOf('_') + 1);
+              return recordId === prefix || !summaries.has(prefix);
+            }).map(trade => [trade.id, trade]));
             importedTrades.forEach(trade => savedTrades.set(trade.id, trade));
             state.stockTrades = [...savedTrades.values()];
             state.meritzSyncWarnings = Array.isArray(data.warnings) ? data.warnings.map(String) : [];
