@@ -1526,6 +1526,11 @@
                 <button type="button" data-action="sync-meritz" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold">API 동기화</button>
               </div>
             </div>
+            ${Number.isFinite(state.meritzDeposit) ? `
+              <div class="rounded-xl p-3 bg-slate-50 border border-slate-200/70">
+                <div class="text-[11px] text-slate-500">메리츠 예수금</div>
+                <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${state.meritzDeposit.toLocaleString('ko-KR')}</div>
+              </div>` : ''}
             ${(() => {
               const list = Array.isArray(state.holdings) ? state.holdings : [];
               if (!list.length) {
@@ -2684,7 +2689,7 @@
             }
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
-            if (!data || data.error || (!Array.isArray(data.holdings) && !Array.isArray(data.transactions))) {
+            if (!data || data.ok === false || data.error || (!Array.isArray(data.holdings) && !Array.isArray(data.transactions))) {
               throw new Error('Invalid Meritz response');
             }
             if (Array.isArray(data.holdings)) {
@@ -2695,6 +2700,7 @@
               const existingIds = new Set(state.transactions.map(t => t.id));
               data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
             }
+            if (Number.isFinite(data.deposit)) state.meritzDeposit = data.deposit;
             state.meritzProxyUrl = url;
             saveState();
             closeEditModal();
