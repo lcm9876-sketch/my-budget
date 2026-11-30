@@ -616,6 +616,34 @@
         return /^meritz_tx_/.test(String(entry?.id || ''));
       }
 
+      function isMeritzHolding(holding) {
+        return String(holding.id || '').startsWith('meritz_');
+      }
+
+      function holdingsWithMeritz(meritzHoldings) {
+        const saved = Array.isArray(state.holdings) ? state.holdings : [];
+        return Array.isArray(meritzHoldings)
+          ? [...saved.filter(holding => !isMeritzHolding(holding)), ...meritzHoldings]
+          : saved;
+      }
+
+      function meritzCashFields(account) {
+        const cash = {};
+        if (Number.isFinite(account?.cashWon)) cash.cashWon = account.cashWon;
+        if (Number.isFinite(account?.orderableWon)) cash.orderableWon = account.orderableWon;
+        const foreign = account?.foreignCash;
+        if (Array.isArray(foreign) && foreign.every(row => /^[A-Z]{3}$/.test(row?.currency)
+          && Number.isFinite(row.amount) && Number.isFinite(row.estimatedAmount) && Number.isFinite(row.valueWon))) {
+          cash.foreignCash = foreign;
+        }
+        return cash;
+      }
+
+      function rememberMeritzCash(account) {
+        state.meritzCash = { ...state.meritzCash, ...meritzCashFields(account) };
+        if (Number.isFinite(account.deposit)) state.meritzDeposit = account.deposit;
+      }
+
       function meritzRecordMap(records, matches) {
         return Object.fromEntries((Array.isArray(records) ? records : [])
           .filter(matches).map(record => [record.id, record]));
@@ -643,10 +671,10 @@
         state.transactions = [...(state.transactions || []).filter(entry => !isMeritzCashRecord(entry)), ...Object.values(transactions)];
         state.meritzUsProfitPeriods = periods;
         if (Array.isArray(account.holdings)) {
-          state.holdings = [...(state.holdings || []).filter(holding => !String(holding.id || '').startsWith('meritz_')), ...account.holdings];
+          state.holdings = holdingsWithMeritz(account.holdings);
           syncStockAssetFromHoldings();
         }
-        if (Number.isFinite(account.deposit)) state.meritzDeposit = account.deposit;
+        rememberMeritzCash(account);
         if (Array.isArray(account.warnings)) state.meritzSyncWarnings = account.warnings;
         if (typeof account.syncedAt === 'string') state.meritzSyncedAt = account.syncedAt;
         state.meritzCloudSavedAt = savedAt;
@@ -663,8 +691,8 @@
         const trades = meritzRecordMap(state.stockTrades, isMeritzTrade);
         const transactions = meritzRecordMap(state.transactions, isMeritzCashRecord);
         const periods = state.meritzUsProfitPeriods || {};
-        const holdings = (state.holdings || []).filter(holding => String(holding.id || '').startsWith('meritz_'));
-        const account = holdings.length ? { holdings } : {};
+        const holdings = (state.holdings || []).filter(isMeritzHolding);
+        const account = { ...(holdings.length ? { holdings } : {}), ...meritzCashFields(state.meritzCash) };
         if (state.meritzSyncedAt) {
           account.syncedAt = state.meritzSyncedAt;
           if (Number.isFinite(state.meritzDeposit)) account.deposit = state.meritzDeposit;
@@ -1750,9 +1778,17 @@
         return `${y}년 ${m}월`;
       }
 
+      function goalAssets(account) {
+        return account.linked
+          ? state.goal.assets.map(asset => asset.id === 'stock' ? { ...asset, amount: account.total } : asset)
+          : state.goal.assets;
+      }
+
       function renderGoalTab() {
         const g = state.goal;
-        const totalAsset = g.assets.reduce((s, a) => s + a.amount, 0);
+        const account = stockAccount();
+        const assets = goalAssets(account);
+        const totalAsset = assets.reduce((s, a) => s + a.amount, 0);
         const progressPct = g.targetAmount > 0 ? Math.min(100, (totalAsset / g.targetAmount) * 100) : 0;
 
         const scenarios = {
@@ -1823,7 +1859,7 @@
                 </div>
               </div>
               <div class="space-y-2">
-                ${g.assets.map(a => {
+                ${assets.map(a => {
                   const pct = totalAsset > 0 ? (a.amount / totalAsset) * 100 : 0;
                   return `
                     <div class="flex items-center justify-between text-xs">
@@ -1844,33 +1880,33 @@
             <div class="flex items-center justify-between gap-2">
               <div>
                 <h3 class="text-sm font-bold text-slate-900">보유 주식 현황 (메리츠증권 연동)</h3>
-                <div class="text-[11px] text-slate-400 mt-0.5">보유 종목·현재가·수익률을 관리하고 API로 동기화합니다</div>
+                <div class="text-[11px] text-slate-500 mt-0.5">화면이 열려 있는 동안 약 1분마다 자동 조회</div>
               </div>
               <div class="flex items-center gap-1.5 shrink-0">
                 <button type="button" data-action="add-holding" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold">+ 종목</button>
                 <button type="button" data-action="sync-meritz" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold">API 동기화</button>
               </div>
             </div>
+            <div class="text-xs text-slate-600">
+              ${account.linked ? `주식 계좌 자산 <strong class="num">${fmtWon(account.total)}</strong> · ${meritzAccountTime()}` : '메리츠 계정으로 로그인하면 잔고가 자동으로 반영됩니다.'}
+              ${account.incompleteCash ? '<div class="text-amber-700">일부 예수금 미확인</div>' : ''}
+              ${meritzLiveStatus ? `<div class="text-slate-500">${displayText(meritzLiveStatus)}</div>` : ''}
+            </div>
             ${(() => {
-              const list = Array.isArray(state.holdings) ? state.holdings : [];
+              const list = account.holdings;
               if (!list.length) {
                 return `<div class="rounded-xl p-4 bg-slate-50 border border-dashed border-slate-200 text-center space-y-1.5">
                   <div class="text-xs font-semibold text-slate-600">등록된 보유 주식이 없습니다</div>
                   <div class="text-[11px] text-slate-400">상단 <strong>+ 종목</strong>으로 직접 입력하거나, <strong>API 동기화</strong>로 메리츠증권 잔고를 불러오세요.</div>
                 </div>`;
               }
-              let totalEval = 0, totalCost = 0;
-              list.forEach(h => {
-                totalEval += (h.qty || 0) * (h.currentPrice || 0);
-                totalCost += (h.qty || 0) * (h.avgPrice || 0);
-              });
-              const totalPl = totalEval - totalCost;
-              const totalRet = totalCost > 0 ? (totalPl / totalCost) * 100 : 0;
+              const totalPl = account.evaluation - account.cost;
+              const totalRet = account.cost > 0 ? (totalPl / account.cost) * 100 : 0;
               return `
                 <div class="grid grid-cols-2 gap-2.5">
                   <div class="rounded-xl p-3 bg-slate-50 border border-slate-200/70">
                     <div class="text-[11px] text-slate-500">총 평가금액</div>
-                    <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${fmtWon(totalEval)}</div>
+                    <div class="text-sm font-extrabold num text-slate-900 mt-0.5">${fmtWon(account.evaluation)}</div>
                   </div>
                   <div class="rounded-xl p-3 ${totalPl >= 0 ? 'bg-rose-50/70 border-rose-100' : 'bg-blue-50/70 border-blue-100'} border">
                     <div class="text-[11px] text-slate-500">총 평가손익</div>
@@ -1879,8 +1915,8 @@
                 </div>
                 <div class="divide-y divide-slate-100">
                   ${list.map(h => {
-                    const ev = (h.qty || 0) * (h.currentPrice || 0);
-                    const cost = (h.qty || 0) * (h.avgPrice || 0);
+                    const ev = holdingValue(h);
+                    const cost = holdingCost(h);
                     const pl = ev - cost;
                     const ret = cost > 0 ? (pl / cost) * 100 : 0;
                     return `
@@ -2052,9 +2088,50 @@
         return stockReportScope() === 'meritz' ? trades.filter(isMeritzTrade) : trades;
       }
 
+      function holdingValue(holding) {
+        return holding.valueWon ?? Math.round((holding.qty || 0) * (holding.currentPrice || 0));
+      }
+
+      function holdingCost(holding) {
+        return holding.costWon ?? Math.round((holding.qty || 0) * (holding.avgPrice || 0));
+      }
+
+      function stockAccount() {
+        const holdings = holdingsWithMeritz(meritzLiveAccount?.holdings);
+        const linked = Boolean(meritzLiveAccount || state.meritzSyncedAt || holdings.some(isMeritzHolding));
+        const cash = { ...meritzCashFields(state.meritzCash), ...meritzLiveAccount?.cash };
+        const legacyDeposit = cash.cashWon == null
+          ? meritzLiveAccount?.deposit ?? (state.meritzSyncedAt ? state.meritzDeposit : null)
+          : null;
+        const evaluation = holdings.reduce((sum, holding) => sum + holdingValue(holding), 0);
+        const cost = holdings.reduce((sum, holding) => sum + holdingCost(holding), 0);
+        const foreignValue = (cash.foreignCash || []).reduce((sum, balance) => sum + balance.valueWon, 0);
+        const total = evaluation + (cash.cashWon ?? legacyDeposit ?? 0) + foreignValue;
+        return {
+          holdings, linked, cash, legacyDeposit, evaluation, cost, total,
+          incompleteCash: linked && (cash.cashWon == null || cash.foreignCash == null),
+        };
+      }
+
+      function meritzAccountTime() {
+        if (meritzLiveAccount) return `자동 조회 · ${displayText(displayMeritzSyncTime(meritzLiveAccount.sourceAt))}`;
+        if (state.meritzSyncedAt) return `동기화 · ${displayText(displayMeritzSyncTime(state.meritzSyncedAt))}`;
+        return '메리츠 동기화 대기';
+      }
+
+      function formatForeignCash(currency, amount) {
+        return displayText(new Intl.NumberFormat('ko-KR', {
+          style: 'currency', currency, currencyDisplay: 'code', maximumFractionDigits: 3,
+        }).format(amount));
+      }
+
       function canRefreshLiveMeritz() {
-        return !document.hidden && state.activeTab === 'stocks'
+        return !document.hidden && (state.activeTab === 'stocks' || state.activeTab === 'goal')
           && document.getElementById('pin-lock-screen').classList.contains('hidden');
+      }
+
+      function canRefreshMeritzReport() {
+        return state.activeTab === 'stocks' && canRefreshLiveMeritz();
       }
 
       async function refreshLiveMeritz() {
@@ -2088,8 +2165,15 @@
           if (generation !== meritzRefreshGeneration) return;
           if (snapshot?.mode !== 'account' || !snapshot.ok || !Array.isArray(snapshot.holdings)
             || !Number.isFinite(Date.parse(snapshot.sourceAt))) throw new Error('Invalid Meritz account response');
-          meritzLiveAccount = { ...snapshot, deposit: snapshot.deposit ?? meritzLiveAccount?.deposit };
-          meritzLiveStatus = snapshot.deposit == null ? '예수금은 마지막 확인 금액입니다.' : '';
+          const cash = meritzCashFields(snapshot);
+          meritzLiveAccount = {
+            ...snapshot,
+            deposit: snapshot.deposit ?? meritzLiveAccount?.deposit,
+            cash: { ...meritzLiveAccount?.cash, ...cash },
+          };
+          meritzLiveStatus = cash.cashWon == null || cash.foreignCash == null
+            ? '일부 예수금을 조회하지 못했습니다. 확인된 금액과 이전 조회값을 표시합니다.'
+            : '';
         } catch {
           if (generation === meritzRefreshGeneration) meritzLiveStatus = '자동 조회에 실패했습니다. 잠시 뒤 다시 시도합니다.';
         } finally {
@@ -2099,17 +2183,17 @@
       }
 
       async function refreshLiveMeritzReport() {
-        if (!canRefreshLiveMeritz() || !navigator.onLine || meritzReportInFlight
+        if (!canRefreshMeritzReport() || !navigator.onLine || meritzReportInFlight
           || meritzManualInFlight || Date.now() < meritzReportNextRefresh) return;
         meritzReportInFlight = true;
         const generation = meritzRefreshGeneration;
         try {
           const cfg = getSupaConfig();
           const token = await getBudgetAccessToken(cfg);
-          if (!token || generation !== meritzRefreshGeneration || !canRefreshLiveMeritz()) return;
+          if (!token || generation !== meritzRefreshGeneration || !canRefreshMeritzReport()) return;
           meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
           await refreshSharedMeritz();
-          if (generation !== meritzRefreshGeneration || !canRefreshLiveMeritz()) return;
+          if (generation !== meritzRefreshGeneration || !canRefreshMeritzReport()) return;
           const lastReport = Date.parse(sharedMeritzSnapshot?.account?.reportCheckedAt);
           if (Number.isFinite(lastReport) && lastReport + MERITZ_REPORT_REFRESH_MS > Date.now()) {
             meritzReportNextRefresh = lastReport + MERITZ_REPORT_REFRESH_MS;
@@ -2136,15 +2220,13 @@
           if (generation === meritzRefreshGeneration) meritzReportStatus = '리포트 자동 갱신을 마치지 못했습니다. 다음 조회 때 다시 시도합니다.';
         } finally {
           meritzReportInFlight = false;
-          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+          if (generation === meritzRefreshGeneration && canRefreshMeritzReport()) render();
         }
       }
 
       function renderStocksTab() {
-        const savedHoldings = Array.isArray(state.holdings) ? state.holdings : [];
-        const holdings = meritzLiveAccount
-          ? [...savedHoldings.filter(holding => !String(holding.id || '').startsWith('meritz_')), ...meritzLiveAccount.holdings]
-          : savedHoldings;
+        const account = stockAccount();
+        const { holdings, cash, legacyDeposit, cost: stockCost, evaluation: stockEval, total: totalAccount } = account;
         const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
         const year = stockReportYear();
         const allYearTrades = trades.filter(t => String(t.date || '').startsWith(String(year)));
@@ -2170,15 +2252,8 @@
         const meritzLifetimePl = meritzHistory.reduce((total, row) => total + Number(row.realizedPl || 0), 0);
         const firstMeritzDate = meritzHistory.map(row => row.date).sort()[0];
 
-        let stockCost = 0, stockEval = 0;
-        holdings.forEach(h => {
-          stockCost += Math.round((h.qty || 0) * (h.avgPrice || 0));
-          stockEval += Math.round((h.qty || 0) * (h.currentPrice || 0));
-        });
         const evalPl = stockEval - stockCost;
         const evalRet = stockCost > 0 ? (evalPl / stockCost) * 100 : 0;
-        const deposit = Number(meritzLiveAccount?.deposit ?? state.meritzDeposit ?? 0);
-        const totalAccount = stockEval + deposit;
 
         // Monthly realized P&L (1..12)
         const monthlyPl = Array(12).fill(0);
@@ -2331,7 +2406,8 @@
 
             <div>
               <div class="text-3xl font-extrabold num text-slate-900 tracking-tight">${state.stockCurrency === 'USD' ? fmtStockMoney(totalAccount) : fmtWon(totalAccount)}</div>
-              <div class="text-xs text-slate-500 mt-1">보유 주식 평가금액 + 예수금</div>
+              <div class="text-xs text-slate-500 mt-1">보유 주식 평가금액 + 원화·외화 예수금</div>
+              ${account.incompleteCash ? '<div class="text-[11px] text-amber-700 mt-1">일부 예수금 미확인</div>' : ''}
             </div>
 
             <div class="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
@@ -2353,15 +2429,31 @@
               </div>
             </div>
 
-            <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
-              <div>
-                <div class="text-[11px] text-slate-500">예수금 (주문가능현금)</div>
-                <div class="text-sm font-bold num text-slate-900 mt-0.5">${fmtStockMoney(deposit)}</div>
+            <div class="pt-3 border-t border-slate-100 space-y-3">
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <div class="text-[11px] text-slate-500">원화 예수금</div>
+                  <div class="text-sm font-bold num text-slate-900 mt-0.5">${cash.cashWon == null ? '미확인' : fmtWon(cash.cashWon)}</div>
+                  ${legacyDeposit == null ? '' : `<div class="text-[11px] text-slate-500">이전 원화 조회값 ${fmtWon(legacyDeposit)}</div>`}
+                </div>
+                <div>
+                  <div class="text-[11px] text-slate-500">원화 주문가능현금</div>
+                  <div class="text-sm font-bold num text-slate-900 mt-0.5">${cash.orderableWon == null ? '미확인' : fmtWon(cash.orderableWon)}</div>
+                </div>
               </div>
-              <div class="text-right text-[11px] text-slate-400">
-                ${state.meritzCloudSavedAt ? '<div class="font-semibold text-emerald-700">계정에 저장됨</div>' : ''}
-                ${meritzLiveAccount ? `자동 조회 · ${displayText(displayMeritzSyncTime(meritzLiveAccount.sourceAt))}` : state.meritzSyncedAt ? `동기화 · ${displayText(displayMeritzSyncTime(state.meritzSyncedAt))}` : '메리츠 동기화 대기'}
-                <div class="text-[11px] text-slate-500">${displayText(meritzLiveStatus || '화면이 열려 있는 동안 약 1분마다 자동 조회')}</div>
+              <div>
+                <div class="text-[11px] text-slate-500">외화 예수금</div>
+                ${cash.foreignCash?.length ? cash.foreignCash.map(balance => `
+                  <div class="flex flex-wrap items-baseline justify-between gap-x-3 mt-0.5">
+                    <div class="text-sm font-bold num text-slate-900">${formatForeignCash(balance.currency, balance.amount)}</div>
+                    <div class="text-[11px] text-slate-500 num">추정 예수금 환산 ${fmtWon(balance.valueWon)}</div>
+                  </div>
+                `).join('') : `<div class="text-sm font-bold text-slate-900 mt-0.5">${cash.foreignCash ? '외화 잔액 없음' : '미확인'}</div>`}
+              </div>
+              <div class="text-[11px] text-slate-500">
+                ${meritzAccountTime()}
+                <div>${displayText(meritzLiveStatus || '화면이 열려 있는 동안 약 1분마다 자동 조회')}</div>
+                ${state.meritzCloudSavedAt ? '<div class="font-semibold text-emerald-700">계정에 저장된 동기화 기록 있음</div>' : ''}
                 ${(state.meritzSyncWarnings || []).map(warning => `<div class="text-[11px] text-amber-700">${displayText(warning)}</div>`).join('')}
               </div>
             </div>
@@ -2432,8 +2524,8 @@
             ${holdings.length ? `
               <div class="divide-y divide-slate-100">
                 ${holdings.map(h => {
-                  const ev = Math.round((h.qty || 0) * (h.currentPrice || 0));
-                  const cost = Math.round((h.qty || 0) * (h.avgPrice || 0));
+                  const ev = holdingValue(h);
+                  const cost = holdingCost(h);
                   const pl = ev - cost;
                   const ret = cost > 0 ? (pl / cost) * 100 : 0;
                   const weight = stockEval > 0 ? (ev / stockEval) * 100 : 0;
@@ -2576,15 +2668,16 @@
 
         if (state.activeTab === 'goal') {
           const g = state.goal;
+          const assets = goalAssets(stockAccount());
           const donutCtx = document.getElementById('chart-asset-donut');
           if (donutCtx) {
             activeCharts.push(new Chart(donutCtx, {
               type: 'doughnut',
               data: {
-                labels: g.assets.map(a => a.name),
+                labels: assets.map(a => a.name),
                 datasets: [{
-                  data: g.assets.map(a => a.amount),
-                  backgroundColor: g.assets.map(a => a.color),
+                  data: assets.map(a => a.amount),
+                  backgroundColor: assets.map(a => a.color),
                   borderWidth: 2,
                   borderColor: '#FFFFFF'
                 }]
@@ -2603,7 +2696,7 @@
             }));
           }
 
-          const totalAsset = g.assets.reduce((s, a) => s + a.amount, 0);
+          const totalAsset = assets.reduce((s, a) => s + a.amount, 0);
           const years = [0, 1, 2, 3, 4, 5];
           const projectSeries = (monthly, rate) => {
             const r = (rate / 100) / 12;
@@ -3047,15 +3140,20 @@
       }
 
       function openAssetsModal() {
+        const account = stockAccount();
         editTitle.textContent = '보유 자산 금액 수정';
         editBody.innerHTML = `
           <div class="space-y-2.5">
-            ${state.goal.assets.map(a => `
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1">${a.name} (원)</label>
-                <input type="number" data-asset-input="${a.id}" step="100000" value="${a.amount}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm num focus:outline-none focus:ring-2 focus:ring-blue-500" />
-              </div>
-            `).join('')}
+            ${goalAssets(account).map(a => {
+              const automatic = account.linked && a.id === 'stock';
+              return `
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">${a.name} (원)</label>
+                  <input type="number" data-asset-input="${a.id}" step="100000" value="${a.amount}" ${automatic ? 'readonly' : ''} class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm num focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  ${automatic ? '<p class="text-[11px] text-slate-500 mt-1">보유 주식 평가액과 계좌 예수금이 자동 반영됩니다.</p>' : ''}
+                </div>
+              `;
+            }).join('')}
           </div>
           <div class="flex justify-end gap-2 pt-3">
             <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 bg-slate-100">취소</button>
@@ -3066,7 +3164,7 @@
         editModal.classList.add('flex');
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
         document.getElementById('save-assets-btn').addEventListener('click', () => {
-          editBody.querySelectorAll('[data-asset-input]').forEach(inp => {
+          editBody.querySelectorAll('[data-asset-input]:not([readonly])').forEach(inp => {
             const item = state.goal.assets.find(a => a.id === inp.dataset.assetInput);
             if (item) item.amount = Math.max(0, Number(inp.value) || 0);
           });
@@ -3923,8 +4021,7 @@
 
       function syncStockAssetFromHoldings() {
         const list = Array.isArray(state.holdings) ? state.holdings : [];
-        if (!list.length) return;
-        const totalEval = list.reduce((s, h) => s + Math.round((h.qty || 0) * (h.currentPrice || 0)), 0);
+        const totalEval = list.reduce((sum, holding) => sum + holdingValue(holding), 0);
         const stockAsset = state.goal?.assets?.find(a => a.id === 'stock');
         if (stockAsset) stockAsset.amount = totalEval;
       }
@@ -4129,19 +4226,15 @@
             if (!data || data.ok === false || data.error || !Array.isArray(data.holdings)) {
               throw new Error('Invalid Meritz response');
             }
-            if (Array.isArray(data.holdings)) {
-              meritzLiveAccount = null;
-              meritzLiveStatus = '';
-              meritzNextRefresh = Date.now() + MERITZ_ACCOUNT_REFRESH_MS;
-              meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
-              state.holdings = data.holdings;
-              syncStockAssetFromHoldings();
-            }
-            if (typeof data.deposit === 'number') {
-              state.meritzDeposit = data.deposit;
-            }
-            const now = new Date();
-            state.meritzSyncedAt = `${now.getFullYear()}.${now.getMonth()+1}.${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
+            state.meritzCash = { ...state.meritzCash, ...meritzLiveAccount?.cash };
+            rememberMeritzCash(data);
+            meritzLiveAccount = null;
+            meritzLiveStatus = '';
+            meritzNextRefresh = Date.now() + MERITZ_ACCOUNT_REFRESH_MS;
+            meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
+            state.holdings = holdingsWithMeritz(data.holdings);
+            syncStockAssetFromHoldings();
+            state.meritzSyncedAt = data.sourceAt || new Date().toISOString();
             if (Array.isArray(data.transactions) && data.transactions.length) {
               const existingIds = new Set(state.transactions.map(t => t.id));
               data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
@@ -4215,7 +4308,7 @@
         void refreshLiveMeritzReport();
       });
       document.addEventListener('click', event => {
-        if (!event.target.closest('[data-tab="stocks"]')) return;
+        if (!event.target.closest('[data-tab="stocks"], [data-tab="goal"]')) return;
         void refreshSharedMeritz();
         void refreshLiveMeritz();
         void refreshLiveMeritzReport();
@@ -4228,4 +4321,3 @@
   </script>
 </body>
 </html>
-
