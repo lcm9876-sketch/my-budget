@@ -3194,7 +3194,7 @@
         const label = realbyteText(value).normalize('NFKC').toLowerCase();
         if (/대출|상환|수수료|교육비|배당|이자|해지|인출|환매|보험료|카드대금|입출금|보통예금/.test(label)) return '';
         if (/^연금$|연금저축|퇴직연금|개인연금|연금계좌|\b(?:irp|pension|retirement)\b/.test(label)) return 'pension';
-        if (/적금|정기예금|청약|저금통|비상금|\b(?:timedeposit|fixeddeposit)\b/.test(label)) return 'deposit';
+        if (/적금|정기예금|청약|도약계좌|저금통|비상금|\b(?:timedeposit|fixeddeposit)\b/.test(label)) return 'deposit';
         if (/주식|증권|투자|펀드|\b(?:etf|isa|investment|brokerage|stock|fund)\b/.test(label)) return 'etf';
         if (/예금|\bsavings?\b/.test(label) || (label.includes('저축') && !label.includes('저축은행'))) return 'deposit';
         return '';
@@ -3204,6 +3204,8 @@
         const typeLabel = realbyteToken(row[columns.type]);
         const sourceType = Object.keys(REALBYTE_TYPES).find(type => REALBYTE_TYPES[type].includes(typeLabel));
         if (sourceType === 'transferIn') return { skip: 'transfer' };
+        if (typeLabel === '차액수입') return { skip: 'balanceIncrease' };
+        if (typeLabel === '차액지출') return { skip: 'balanceDecrease' };
         const date = realbyteDate(row[columns.date], xlsx, date1904);
         if (!sourceType) return { skip: 'invalid', reason: '구분 미확인' };
         if (!date) return { skip: 'invalid', reason: '날짜 오류' };
@@ -3250,7 +3252,7 @@
 
       function parseRealbyteWorkbook(workbook, xlsx) {
         const transactions = new Map();
-        const skipped = { transfer: 0, currency: 0, invalid: 0 };
+        const skipped = { transfer: 0, currency: 0, invalid: 0, balanceIncrease: 0, balanceDecrease: 0 };
         const invalidReasons = {};
         const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
         let recognized = false;
@@ -3424,6 +3426,7 @@
             [skipped.currency, '원화 금액 없음'],
             [skipped.invalid, '형식 미확인'],
           ].filter(([count]) => count > 0).map(([count, label]) => label + ' ' + count.toLocaleString('ko-KR') + '건');
+          const balanceAdjustments = skipped.balanceIncrease + skipped.balanceDecrease;
           const issues = Object.entries(imported.invalidReasons).map(([reason, count]) => reason + ' ' + count.toLocaleString('ko-KR') + '건');
           const totals = { income: 0, expense: 0, saving: 0 };
           rows.forEach(row => { totals[row.type] += row.amount; });
@@ -3434,6 +3437,7 @@
               <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)} · 저축·투자 ${fmtWon(totals.saving)}</p>
               ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
               ${issues.length ? `<p class="text-xs text-slate-600 mt-1">${issues.join(' · ')}</p>` : ''}
+              ${balanceAdjustments ? `<p class="mt-1 text-xs text-slate-600">잔액 조정 ${balanceAdjustments.toLocaleString('ko-KR')}건 · 증가 ${skipped.balanceIncrease.toLocaleString('ko-KR')}건 / 감소 ${skipped.balanceDecrease.toLocaleString('ko-KR')}건. 수입·지출 집계에서 제외됩니다.</p>` : ''}
               ${!rows.length && skipped.duplicate ? '<p class="text-xs text-slate-600 mt-1">중복으로 표시된 내역은 이미 가계부에 있습니다.</p>' : ''}
             </div>
             ${rows.length ? `<ul aria-label="반영할 내역 미리보기" class="divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
