@@ -414,6 +414,10 @@
       let sharedMeritzRequest;
       let sharedMeritzCheckedAt = 0;
       const MERITZ_ACCOUNT_REFRESH_MS = 60000;
+      const MERITZ_REPORT_REFRESH_MS = 10 * 60 * 1000;
+      let meritzReportNextRefresh = 0;
+      let meritzReportInFlight = false;
+      let meritzReportStatus = '';
       let meritzLiveAccount = null;
       let meritzLiveStatus = '';
       let meritzNextRefresh = 0;
@@ -434,11 +438,14 @@
               meritzRefreshGeneration++;
               meritzLiveAccount = null;
               meritzLiveStatus = '로그인하면 자동 조회됩니다.';
+              meritzReportNextRefresh = 0;
+              meritzReportStatus = '';
             } else if (session && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) {
               setTimeout(() => {
                 void refreshSharedMeritz();
                 if (meritzLiveStatus === '로그인하면 자동 조회됩니다.') meritzNextRefresh = 0;
                 void refreshLiveMeritz();
+                void refreshLiveMeritzReport();
               }, 0);
             }
           });
@@ -2091,6 +2098,48 @@
         }
       }
 
+      async function refreshLiveMeritzReport() {
+        if (!canRefreshLiveMeritz() || !navigator.onLine || meritzReportInFlight
+          || meritzManualInFlight || Date.now() < meritzReportNextRefresh) return;
+        meritzReportInFlight = true;
+        const generation = meritzRefreshGeneration;
+        try {
+          const cfg = getSupaConfig();
+          const token = await getBudgetAccessToken(cfg);
+          if (!token || generation !== meritzRefreshGeneration || !canRefreshLiveMeritz()) return;
+          meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
+          await refreshSharedMeritz();
+          if (generation !== meritzRefreshGeneration || !canRefreshLiveMeritz()) return;
+          const lastReport = Date.parse(sharedMeritzSnapshot?.account?.reportCheckedAt);
+          if (Number.isFinite(lastReport) && lastReport + MERITZ_REPORT_REFRESH_MS > Date.now()) {
+            meritzReportNextRefresh = lastReport + MERITZ_REPORT_REFRESH_MS;
+            return;
+          }
+          meritzReportStatus = '올해 체결과 실현손익을 확인하고 있습니다.';
+          render();
+          const response = await fetch(DEFAULT_MERITZ_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', apikey: cfg.anonKey, Authorization: 'Bearer ' + token },
+            body: JSON.stringify({ mode: 'report' }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(115000),
+          });
+          if (generation !== meritzRefreshGeneration) return;
+          if (!response.ok) throw new Error('Meritz report unavailable');
+          const result = await response.json();
+          if (generation !== meritzRefreshGeneration) return;
+          if (result?.mode !== 'report' || !result.cloudSaved || !await refreshSharedMeritz(true)) {
+            throw new Error('Meritz report could not be refreshed');
+          }
+          if (generation === meritzRefreshGeneration) meritzReportStatus = '';
+        } catch {
+          if (generation === meritzRefreshGeneration) meritzReportStatus = '리포트 자동 갱신을 마치지 못했습니다. 다음 조회 때 다시 시도합니다.';
+        } finally {
+          meritzReportInFlight = false;
+          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+        }
+      }
+
       function renderStocksTab() {
         const savedHoldings = Array.isArray(state.holdings) ? state.holdings : [];
         const holdings = meritzLiveAccount
@@ -2108,6 +2157,9 @@
             : 'other';
           realizedBreakdown[source] += Number(trade.realizedPl || 0);
         });
+        const liveReport = sharedMeritzSnapshot?.account;
+        const reportCheckedAt = liveReport?.reportCheckedAt;
+        const reportWarnings = Array.isArray(liveReport?.reportWarnings) ? liveReport.reportWarnings : [];
         const usPeriod = state.meritzUsProfitPeriods?.[year];
         const hasUsPeriodTotal = Number.isFinite(usPeriod?.realized);
         const hasUsDetailTotal = Number.isFinite(usPeriod?.detailTotal);
@@ -2323,6 +2375,8 @@
                 ${reportYears.map(option => `<option value="${option}" ${option === year ? 'selected' : ''}>${option}년</option>`).join('')}
               </select>
             </div>
+            <p class="text-xs text-blue-200">${displayText(meritzReportStatus || (reportCheckedAt ? `올해 내역 확인 · ${displayMeritzSyncTime(reportCheckedAt)}` : '올해 체결·실현손익은 화면을 열면 자동 갱신됩니다.'))}</p>
+            ${reportWarnings.map(warning => `<p class="text-xs text-amber-200">${displayText(warning)}</p>`).join('')}
             <div class="mt-3 flex items-center justify-between gap-2 text-xs text-blue-200">
               <span>${year}년 ${scope === 'meritz' ? '메리츠 실현손익' : '가계부 거래기록 합계'}</span>
               <select id="stock-report-scope" aria-label="실현손익 집계 범위" class="rounded-md border border-white/40 bg-slate-900 px-2 py-1 text-xs text-white">
@@ -4044,6 +4098,7 @@
           }
           runButton.disabled = true;
           meritzManualInFlight = true;
+          meritzReportStatus = '';
           meritzRefreshGeneration++;
           st.textContent = '메리츠증권 데이터를 불러오는 중...';
           st.className = 'text-[11px] font-semibold text-blue-600';
@@ -4078,6 +4133,7 @@
               meritzLiveAccount = null;
               meritzLiveStatus = '';
               meritzNextRefresh = Date.now() + MERITZ_ACCOUNT_REFRESH_MS;
+              meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
               state.holdings = data.holdings;
               syncStockAssetFromHoldings();
             }
@@ -4150,19 +4206,24 @@
       window.addEventListener('online', () => {
         void refreshSharedMeritz(true);
         void refreshLiveMeritz();
+        void refreshLiveMeritzReport();
       });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) return;
         void refreshSharedMeritz();
         void refreshLiveMeritz();
+        void refreshLiveMeritzReport();
       });
       document.addEventListener('click', event => {
         if (!event.target.closest('[data-tab="stocks"]')) return;
         void refreshSharedMeritz();
         void refreshLiveMeritz();
+        void refreshLiveMeritzReport();
       });
       void refreshLiveMeritz();
+      void refreshLiveMeritzReport();
       setInterval(refreshLiveMeritz, 5000);
+      setInterval(refreshLiveMeritzReport, 15000);
     })();
   </script>
 </body>
