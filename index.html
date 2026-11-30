@@ -413,6 +413,13 @@
       let sharedMeritzSnapshot;
       let sharedMeritzRequest;
       let sharedMeritzCheckedAt = 0;
+      const MERITZ_ACCOUNT_REFRESH_MS = 60000;
+      let meritzLiveAccount = null;
+      let meritzLiveStatus = '';
+      let meritzNextRefresh = 0;
+      let meritzLiveInFlight = false;
+      let meritzManualInFlight = false;
+      let meritzRefreshGeneration = 0;
       const MERITZ_ARCHIVE_KEY = 'budget_meritz_archived_v1:';
 
       function getBudgetAuth(cfg = getSupaConfig()) {
@@ -424,8 +431,15 @@
             if (event === 'SIGNED_OUT') {
               sharedMeritzSnapshot = null;
               sharedMeritzCheckedAt = 0;
+              meritzRefreshGeneration++;
+              meritzLiveAccount = null;
+              meritzLiveStatus = '로그인하면 자동 조회됩니다.';
             } else if (session && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) {
-              setTimeout(() => refreshSharedMeritz(), 0);
+              setTimeout(() => {
+                void refreshSharedMeritz();
+                if (meritzLiveStatus === '로그인하면 자동 조회됩니다.') meritzNextRefresh = 0;
+                void refreshLiveMeritz();
+              }, 0);
             }
           });
         }
@@ -2031,8 +2045,57 @@
         return stockReportScope() === 'meritz' ? trades.filter(isMeritzTrade) : trades;
       }
 
+      function canRefreshLiveMeritz() {
+        return !document.hidden && state.activeTab === 'stocks'
+          && document.getElementById('pin-lock-screen').classList.contains('hidden');
+      }
+
+      async function refreshLiveMeritz() {
+        if (!canRefreshLiveMeritz() || !navigator.onLine || meritzLiveInFlight
+          || meritzManualInFlight || Date.now() < meritzNextRefresh) return;
+        meritzNextRefresh = Date.now() + MERITZ_ACCOUNT_REFRESH_MS;
+        meritzLiveInFlight = true;
+        const generation = meritzRefreshGeneration;
+        try {
+          const cfg = getSupaConfig();
+          const token = await getBudgetAccessToken(cfg);
+          if (generation !== meritzRefreshGeneration || !canRefreshLiveMeritz()) return;
+          if (!token) {
+            meritzLiveStatus = '로그인하면 자동 조회됩니다.';
+            return;
+          }
+          const response = await fetch(DEFAULT_MERITZ_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', apikey: cfg.anonKey, Authorization: 'Bearer ' + token },
+            body: JSON.stringify({ mode: 'account' }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(35000),
+          });
+          if (generation !== meritzRefreshGeneration) return;
+          if (response.status === 401 || response.status === 403) {
+            meritzLiveStatus = '메리츠 조회 권한이 있는 가계부 계정으로 로그인해 주세요.';
+            return;
+          }
+          if (!response.ok) throw new Error('Meritz account unavailable');
+          const snapshot = await response.json();
+          if (generation !== meritzRefreshGeneration) return;
+          if (snapshot?.mode !== 'account' || !snapshot.ok || !Array.isArray(snapshot.holdings)
+            || !Number.isFinite(Date.parse(snapshot.sourceAt))) throw new Error('Invalid Meritz account response');
+          meritzLiveAccount = { ...snapshot, deposit: snapshot.deposit ?? meritzLiveAccount?.deposit };
+          meritzLiveStatus = snapshot.deposit == null ? '예수금은 마지막 확인 금액입니다.' : '';
+        } catch {
+          if (generation === meritzRefreshGeneration) meritzLiveStatus = '자동 조회에 실패했습니다. 잠시 뒤 다시 시도합니다.';
+        } finally {
+          meritzLiveInFlight = false;
+          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+        }
+      }
+
       function renderStocksTab() {
-        const holdings = Array.isArray(state.holdings) ? state.holdings : [];
+        const savedHoldings = Array.isArray(state.holdings) ? state.holdings : [];
+        const holdings = meritzLiveAccount
+          ? [...savedHoldings.filter(holding => !String(holding.id || '').startsWith('meritz_')), ...meritzLiveAccount.holdings]
+          : savedHoldings;
         const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
         const year = stockReportYear();
         const allYearTrades = trades.filter(t => String(t.date || '').startsWith(String(year)));
@@ -2062,7 +2125,7 @@
         });
         const evalPl = stockEval - stockCost;
         const evalRet = stockCost > 0 ? (evalPl / stockCost) * 100 : 0;
-        const deposit = Number(state.meritzDeposit || 0);
+        const deposit = Number(meritzLiveAccount?.deposit ?? state.meritzDeposit ?? 0);
         const totalAccount = stockEval + deposit;
 
         // Monthly realized P&L (1..12)
@@ -2245,7 +2308,8 @@
               </div>
               <div class="text-right text-[11px] text-slate-400">
                 ${state.meritzCloudSavedAt ? '<div class="font-semibold text-emerald-700">계정에 저장됨</div>' : ''}
-                ${state.meritzSyncedAt ? `동기화 · ${displayText(displayMeritzSyncTime(state.meritzSyncedAt))}` : '메리츠 동기화 대기'}
+                ${meritzLiveAccount ? `자동 조회 · ${displayText(displayMeritzSyncTime(meritzLiveAccount.sourceAt))}` : state.meritzSyncedAt ? `동기화 · ${displayText(displayMeritzSyncTime(state.meritzSyncedAt))}` : '메리츠 동기화 대기'}
+                <div class="text-[11px] text-slate-500">${displayText(meritzLiveStatus || '화면이 열려 있는 동안 약 1분마다 자동 조회')}</div>
                 ${(state.meritzSyncWarnings || []).map(warning => `<div class="text-[11px] text-amber-700">${displayText(warning)}</div>`).join('')}
               </div>
             </div>
@@ -3979,6 +4043,8 @@
             return;
           }
           runButton.disabled = true;
+          meritzManualInFlight = true;
+          meritzRefreshGeneration++;
           st.textContent = '메리츠증권 데이터를 불러오는 중...';
           st.className = 'text-[11px] font-semibold text-blue-600';
           try {
@@ -4009,6 +4075,9 @@
               throw new Error('Invalid Meritz response');
             }
             if (Array.isArray(data.holdings)) {
+              meritzLiveAccount = null;
+              meritzLiveStatus = '';
+              meritzNextRefresh = Date.now() + MERITZ_ACCOUNT_REFRESH_MS;
               state.holdings = data.holdings;
               syncStockAssetFromHoldings();
             }
@@ -4058,6 +4127,7 @@
             st.className = 'text-[11px] font-semibold text-rose-600';
           } finally {
             runButton.disabled = false;
+            meritzManualInFlight = false;
           }
         });
       }
@@ -4077,11 +4147,22 @@
       }
       void refreshSharedMeritz();
       window.addEventListener('pageshow', event => { if (event.persisted) void refreshSharedMeritz(); });
-      window.addEventListener('online', () => { void refreshSharedMeritz(true); });
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshSharedMeritz(); });
-      document.addEventListener('click', event => {
-        if (event.target.closest('[data-tab="stocks"]')) void refreshSharedMeritz();
+      window.addEventListener('online', () => {
+        void refreshSharedMeritz(true);
+        void refreshLiveMeritz();
       });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) return;
+        void refreshSharedMeritz();
+        void refreshLiveMeritz();
+      });
+      document.addEventListener('click', event => {
+        if (!event.target.closest('[data-tab="stocks"]')) return;
+        void refreshSharedMeritz();
+        void refreshLiveMeritz();
+      });
+      void refreshLiveMeritz();
+      setInterval(refreshLiveMeritz, 5000);
     })();
   </script>
 </body>
