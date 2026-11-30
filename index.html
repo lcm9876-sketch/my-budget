@@ -3112,8 +3112,8 @@
         income: ['수입', 'income'],
         expense: ['지출', 'expense', 'expenses'],
         saving: ['저축', '저축투자', '투자', '적립', 'saving', 'savings', 'investment'],
-        transfer: ['이체', '계좌이체', '이체지출', '이체출금', '출금이체', '지출이체', 'transfer', 'transferout', 'outgoingtransfer', 'transferexpense'],
-        transferIn: ['이체수입', '이체입금', '입금이체', '수입이체', 'transferin', 'incomingtransfer', 'transferincome'],
+        transfer: ['이체', '계좌이체', '이체지출', '이체출금', '출금이체', '지출이체', 'transfer', 'transferout', 'outgoingtransfer', 'transferexpense', 'transferwithdrawal', 'transferwithdraw', 'transferdebit', '출금전송', '계좌이체출금'],
+        transferIn: ['이체수입', '이체입금', '입금이체', '수입이체', 'transferin', 'incomingtransfer', 'transferincome', 'transferdeposit', 'transfercredit', '계좌이체입금'],
       };
       const realbyteText = value => String(value ?? '').normalize('NFC').trim();
       const realbyteToken = value => realbyteText(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -3205,13 +3205,14 @@
         const sourceType = Object.keys(REALBYTE_TYPES).find(type => REALBYTE_TYPES[type].includes(typeLabel));
         if (sourceType === 'transferIn') return { skip: 'transfer' };
         const date = realbyteDate(row[columns.date], xlsx, date1904);
-        if (!sourceType || !date) return { skip: 'invalid' };
+        if (!sourceType) return { skip: 'invalid', reason: '구분 미확인' };
+        if (!date) return { skip: 'invalid', reason: '날짜 오류' };
         const currency = realbyteText(row[columns.currency]).toUpperCase() || columns.baseCurrency || 'KRW';
         const won = realbyteAmount(row[columns.won]);
         const isWon = ['KRW', '₩', '￦', '원', '원화'].includes(currency);
         if (won === null && !isWon) return { skip: 'currency' };
         const amount = won ?? realbyteAmount(row[columns.amount]);
-        if (amount === null) return { skip: 'invalid' };
+        if (amount === null) return { skip: 'invalid', reason: '금액 오류' };
 
         const source = {
           account: realbyteText(row[columns.account]),
@@ -3250,6 +3251,7 @@
       function parseRealbyteWorkbook(workbook, xlsx) {
         const transactions = new Map();
         const skipped = { transfer: 0, currency: 0, invalid: 0 };
+        const invalidReasons = {};
         const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
         let recognized = false;
         for (const [index, name] of workbook.SheetNames.entries()) {
@@ -3265,6 +3267,7 @@
             const entry = readRealbyteRow(row, columns, xlsx, date1904);
             if (entry.skip) {
               skipped[entry.skip]++;
+              if (entry.reason) invalidReasons[entry.reason] = (invalidReasons[entry.reason] || 0) + 1;
               continue;
             }
             const count = (occurrences.get(entry.identity) || 0) + 1;
@@ -3276,7 +3279,7 @@
           }
         }
         if (!recognized) throw new Error('날짜, 수입·지출 구분, 금액 열을 찾지 못했습니다. 편한가계부에서 내보낸 거래내역 파일을 선택해 주세요.');
-        return { transactions, skipped };
+        return { transactions, skipped, invalidReasons };
       }
 
       function spreadsheetInput(fileName, buffer) {
@@ -3308,7 +3311,7 @@
           const hash = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
           return Array.from({ length: count }, (_, index) => ({ ...transaction, id: 'realbyte_' + hash + '_' + (index + 1) }));
         }));
-        return { transactions: grouped.flat(), skipped: parsed.skipped };
+        return { transactions: grouped.flat(), skipped: parsed.skipped, invalidReasons: parsed.invalidReasons };
       }
 
       function realbyteAccountSavings(account, choices) {
@@ -3350,11 +3353,15 @@
           <div class="space-y-2">
             <label for="realbyte-import-file" class="block text-sm font-semibold text-slate-800">편한가계부 거래내역 파일</label>
             <input id="realbyte-import-file" type="file" accept=".xls,.xlsx,.csv,.tsv,.txt" class="block w-full text-sm text-slate-700 file:mr-2 file:py-2 file:px-3 file:border-0 file:rounded-lg file:bg-emerald-50 file:text-emerald-800 file:font-semibold" />
-            <p class="text-xs text-slate-500">편한가계부의 결산 화면에서 엑셀로 내보낸 파일을 선택하세요.</p>
+            <p class="text-xs text-slate-500">편한가계부 결산 화면에서 내보낸 엑셀을 선택하세요. 저축·투자 이체는 미리보기에서 계좌별로 분류할 수 있습니다.</p>
           </div>
           <p id="realbyte-import-status" role="status" aria-live="polite" class="text-sm text-slate-700"></p>
           <div id="realbyte-saving-accounts"></div>
           <div id="realbyte-import-preview" class="space-y-2"></div>
+          <div class="rounded-xl border border-slate-200 p-3 text-sm text-slate-700">
+            <p>편한가계부 자산 탭의 금액은 현재 잔액입니다. 보유 자산 화면에서 입력하세요.</p>
+            <button type="button" id="realbyte-open-assets" class="mt-2 rounded-lg bg-slate-100 px-3 py-2 font-semibold text-slate-900">보유 자산 금액 수정</button>
+          </div>
           <div class="flex justify-end gap-2 pt-1">
             <button type="button" id="realbyte-import-cancel" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100">닫기</button>
             <button type="button" id="realbyte-import-save" disabled class="px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed">내역 추가</button>
@@ -3373,10 +3380,13 @@
         let imported;
         let selection = 0;
         document.getElementById('realbyte-import-cancel').addEventListener('click', closeEditModal);
+        document.getElementById('realbyte-open-assets').addEventListener('click', openAssetsModal);
 
         function showSavingsAccounts() {
           const destinations = [...new Set(imported.transactions.filter(row => row.type === 'transfer')
-            .map(row => row.realbyte.destination))].sort((first, second) => first.localeCompare(second, 'ko'));
+            .map(row => row.realbyte.destination))].sort((first, second) =>
+              Number(Boolean(realbyteAccountSavings(second, savingsChoices))) - Number(Boolean(realbyteAccountSavings(first, savingsChoices)))
+              || first.localeCompare(second, 'ko'));
           accounts.innerHTML = destinations.length ? `
             <details open class="rounded-xl border border-slate-200 p-3 text-sm">
               <summary class="cursor-pointer font-semibold text-slate-800">이체 받을 계좌 분류</summary>
@@ -3414,6 +3424,7 @@
             [skipped.currency, '원화 금액 없음'],
             [skipped.invalid, '형식 미확인'],
           ].filter(([count]) => count > 0).map(([count, label]) => label + ' ' + count.toLocaleString('ko-KR') + '건');
+          const issues = Object.entries(imported.invalidReasons).map(([reason, count]) => reason + ' ' + count.toLocaleString('ko-KR') + '건');
           const totals = { income: 0, expense: 0, saving: 0 };
           rows.forEach(row => { totals[row.type] += row.amount; });
           preview.innerHTML = `
@@ -3422,6 +3433,8 @@
               ${changed.length ? `<p class="mt-1 font-semibold">기존 내역 ${changed.length.toLocaleString('ko-KR')}건의 저축·투자 분류를 반영합니다.</p>` : ''}
               <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)} · 저축·투자 ${fmtWon(totals.saving)}</p>
               ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
+              ${issues.length ? `<p class="text-xs text-slate-600 mt-1">${issues.join(' · ')}</p>` : ''}
+              ${!rows.length && skipped.duplicate ? '<p class="text-xs text-slate-600 mt-1">중복으로 표시된 내역은 이미 가계부에 있습니다.</p>' : ''}
             </div>
             ${rows.length ? `<ul aria-label="반영할 내역 미리보기" class="divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
               ${rows.slice(0, 5).map(row => `<li class="py-2 flex items-start justify-between gap-2 text-sm">
@@ -3438,6 +3451,7 @@
           save.textContent = changed.length ? '내역 반영' : '내역 추가';
         }
 
+        input.addEventListener('click', () => { input.value = ''; });
         input.addEventListener('change', async () => {
           const current = ++selection;
           imported = undefined;
@@ -3446,7 +3460,6 @@
           accounts.replaceChildren();
           const file = input.files?.[0];
           if (!file) return;
-          input.value = '';
           status.textContent = '엑셀 파일을 읽는 중입니다.';
           try {
             if (!/\.(xls[x]?|csv|tsv|txt)$/i.test(file.name)) throw new Error('엑셀(.xls, .xlsx) 또는 CSV 파일을 선택해 주세요.');
