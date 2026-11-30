@@ -1187,7 +1187,7 @@
       function renderTxRow(t) {
         const cat = CAT_MAP[t.category] || { name: '기타', color: '#94A3B8' };
         const amtClass = t.type === 'income' ? 'text-rose-600' : t.type === 'saving' ? 'text-emerald-700' : 'text-slate-900';
-        const originalDetails = [t.realbyte?.account, t.realbyte?.category, t.realbyte?.subcategory, t.realbyte?.memo].filter(Boolean).join(' · ');
+        const originalDetails = [...new Set([t.realbyte?.account, t.realbyte?.destination, t.realbyte?.category, t.realbyte?.subcategory, t.realbyte?.memo].filter(Boolean))].join(' · ');
         return `
           <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
             <div class="flex items-center gap-2.5 min-w-0">
@@ -3087,6 +3087,7 @@
         amount: ['금액', '거래금액', 'amount'],
         currency: ['화폐', '통화', 'currency'],
         account: ['자산', '자산명', '계좌', '결제수단', 'account', 'accounts'],
+        destination: ['입금계좌', '입금자산', '받는계좌', '받는자산', '받는계좌명', 'toaccount', 'destinationaccount', 'recipientaccount'],
         category: ['분류', '대분류', '카테고리', 'category'],
         subcategory: ['소분류', '하위분류', 'subcategory'],
         title: ['내용', '내역', '거래내용', '제목', 'note', 'title'],
@@ -3106,6 +3107,13 @@
           ['leisure', /여가|여행|취미|문화|영화|숙박|leisure|entertainment|travel/i],
           ['shopping', /생활|쇼핑|의류|패션|미용|가구|shopping|clothes/i],
         ],
+      };
+      const REALBYTE_TYPES = {
+        income: ['수입', 'income'],
+        expense: ['지출', 'expense', 'expenses'],
+        saving: ['저축', '저축투자', '투자', '적립', 'saving', 'savings', 'investment'],
+        transfer: ['이체', '계좌이체', '이체지출', '이체출금', '출금이체', '지출이체', 'transfer', 'transferout', 'outgoingtransfer', 'transferexpense'],
+        transferIn: ['이체수입', '이체입금', '입금이체', '수입이체', 'transferin', 'incomingtransfer', 'transferincome'],
       };
       const realbyteText = value => String(value ?? '').normalize('NFC').trim();
       const realbyteToken = value => realbyteText(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -3182,13 +3190,22 @@
         return exact?.id ?? matched?.[0] ?? (type === 'income' ? 'side' : 'etc');
       }
 
+      function guessRealbyteSavings(value) {
+        const label = realbyteText(value).normalize('NFKC').toLowerCase();
+        if (/대출|상환|수수료|교육비|배당|이자|해지|인출|환매|보험료|카드대금|입출금|보통예금/.test(label)) return '';
+        if (/^연금$|연금저축|퇴직연금|개인연금|연금계좌|\b(?:irp|pension|retirement)\b/.test(label)) return 'pension';
+        if (/적금|정기예금|청약|저금통|비상금|\b(?:timedeposit|fixeddeposit)\b/.test(label)) return 'deposit';
+        if (/주식|증권|투자|펀드|\b(?:etf|isa|investment|brokerage|stock|fund)\b/.test(label)) return 'etf';
+        if (/예금|\bsavings?\b/.test(label) || (label.includes('저축') && !label.includes('저축은행'))) return 'deposit';
+        return '';
+      }
+
       function readRealbyteRow(row, columns, xlsx, date1904) {
         const typeLabel = realbyteToken(row[columns.type]);
-        if (/^(?:이체|(?:입금|출금)이체|transfer)/.test(typeLabel)) return { skip: 'transfer' };
-        const type = ['수입', 'income'].includes(typeLabel) ? 'income'
-          : ['지출', 'expense', 'expenses'].includes(typeLabel) ? 'expense' : '';
+        const sourceType = Object.keys(REALBYTE_TYPES).find(type => REALBYTE_TYPES[type].includes(typeLabel));
+        if (sourceType === 'transferIn') return { skip: 'transfer' };
         const date = realbyteDate(row[columns.date], xlsx, date1904);
-        if (!type || !date) return { skip: 'invalid' };
+        if (!sourceType || !date) return { skip: 'invalid' };
         const currency = realbyteText(row[columns.currency]).toUpperCase() || columns.baseCurrency || 'KRW';
         const won = realbyteAmount(row[columns.won]);
         const isWon = ['KRW', '₩', '￦', '원', '원화'].includes(currency);
@@ -3203,14 +3220,28 @@
           memo: realbyteText(row[columns.memo]),
         };
         const originalTitle = realbyteText(row[columns.title]);
-        const category = realbyteCategory(type, source.category, source.subcategory);
-        const identity = JSON.stringify([date, type, amount, originalTitle, source.account, source.category, source.subcategory, source.memo]);
+        const fields = [date, sourceType, amount, originalTitle, source.account, source.category, source.subcategory, source.memo];
+        let type = sourceType;
+        let category = '';
+        if (sourceType === 'transfer') {
+          source.destination = realbyteText(row[columns.destination]) || source.category;
+          if (!source.destination || source.destination.toLowerCase() === source.account.toLowerCase()) return { skip: 'transfer' };
+          if (source.destination !== source.category) fields.push(source.destination);
+        } else {
+          if (sourceType !== 'income') category = guessRealbyteSavings(source.category + ' ' + source.subcategory);
+          if (category || sourceType === 'saving') {
+            type = 'saving';
+            category ||= guessRealbyteSavings(typeLabel) || 'deposit';
+          } else {
+            category = realbyteCategory(type, source.category, source.subcategory);
+          }
+        }
         return {
-          identity,
+          identity: JSON.stringify(fields),
           transaction: {
             date, type, category, amount,
-            title: originalTitle || source.subcategory || source.category || (type === 'income' ? '수입' : '지출'),
-            kind: CAT_MAP[category]?.defaultKind || (type === 'income' ? 'fixed' : 'variable'),
+            title: originalTitle || source.destination || source.subcategory || source.category || (type === 'saving' ? '저축·투자' : type === 'income' ? '수입' : '지출'),
+            kind: CAT_MAP[category]?.defaultKind || (type === 'expense' ? 'variable' : 'fixed'),
             realbyte: source,
           },
         };
@@ -3280,9 +3311,37 @@
         return { transactions: grouped.flat(), skipped: parsed.skipped };
       }
 
-      function newRealbyteTransactions(imported) {
-        const existing = new Set(state.transactions.map(transaction => transaction.id));
-        return imported.filter(transaction => !existing.has(transaction.id)).sort((a, b) => b.date.localeCompare(a.date));
+      function realbyteAccountSavings(account, choices) {
+        return choices.get(account.toLowerCase()) ?? guessRealbyteSavings(account);
+      }
+
+      function planRealbyteImport(imported, choices) {
+        const existing = new Map(state.transactions.map(transaction => [transaction.id, transaction]));
+        const added = [];
+        const changed = [];
+        const skipped = { ...imported.skipped, duplicate: 0 };
+        for (const transaction of imported.transactions) {
+          let planned = transaction;
+          if (transaction.type === 'transfer') {
+            const category = realbyteAccountSavings(transaction.realbyte.destination, choices);
+            const fromSavings = realbyteAccountSavings(transaction.realbyte.account, choices);
+            if (!category || fromSavings) {
+              skipped.transfer++;
+              continue;
+            }
+            planned = { ...transaction, type: 'saving', category, kind: 'fixed' };
+          }
+          const previous = existing.get(planned.id);
+          if (!previous) {
+            added.push(planned);
+          } else if (planned.type === 'saving' && previous.realbyte
+            && (previous.type === 'expense' || (previous.type === 'saving' && previous.category !== planned.category))) {
+            changed.push({ ...previous, type: 'saving', category: planned.category, kind: 'fixed' });
+          } else {
+            skipped.duplicate++;
+          }
+        }
+        return { added, changed, skipped };
       }
 
       function openRealbyteImport() {
@@ -3294,6 +3353,7 @@
             <p class="text-xs text-slate-500">편한가계부의 결산 화면에서 엑셀로 내보낸 파일을 선택하세요.</p>
           </div>
           <p id="realbyte-import-status" role="status" aria-live="polite" class="text-sm text-slate-700"></p>
+          <div id="realbyte-saving-accounts"></div>
           <div id="realbyte-import-preview" class="space-y-2"></div>
           <div class="flex justify-end gap-2 pt-1">
             <button type="button" id="realbyte-import-cancel" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100">닫기</button>
@@ -3306,29 +3366,64 @@
         const input = document.getElementById('realbyte-import-file');
         const status = document.getElementById('realbyte-import-status');
         const preview = document.getElementById('realbyte-import-preview');
+        const accounts = document.getElementById('realbyte-saving-accounts');
+        const savingsChoices = new Map(Object.entries(state.realbyteSavingAccounts || {}).filter(([, value]) =>
+          value === '' || SAVING_CATEGORIES.some(category => category.id === value)));
         const save = document.getElementById('realbyte-import-save');
         let imported;
         let selection = 0;
         document.getElementById('realbyte-import-cancel').addEventListener('click', closeEditModal);
 
+        function showSavingsAccounts() {
+          const destinations = [...new Set(imported.transactions.filter(row => row.type === 'transfer')
+            .map(row => row.realbyte.destination))].sort((first, second) => first.localeCompare(second, 'ko'));
+          accounts.innerHTML = destinations.length ? `
+            <details open class="rounded-xl border border-slate-200 p-3 text-sm">
+              <summary class="cursor-pointer font-semibold text-slate-800">이체 받을 계좌 분류</summary>
+              <p class="text-xs text-slate-600 mt-1">저축·투자로 가져올 계좌를 확인하세요. 저축·투자 계좌 사이의 이체는 제외됩니다.</p>
+              <div class="mt-2 max-h-36 overflow-y-auto space-y-2">
+                ${destinations.map(account => {
+                  const selected = realbyteAccountSavings(account, savingsChoices);
+                  return `<label class="grid grid-cols-2 gap-2 items-center font-medium">
+                    <span class="break-all">${displayText(account)}</span>
+                    <select data-realbyte-account="${displayText(account.toLowerCase())}" class="w-full rounded-lg border border-slate-200 bg-white p-2 text-sm text-slate-800">
+                      <option value="" ${selected === '' ? 'selected' : ''}>일반 이체 (제외)</option>
+                      ${SAVING_CATEGORIES.map(category => `<option value="${category.id}" ${selected === category.id ? 'selected' : ''}>${category.name}</option>`).join('')}
+                    </select>
+                  </label>`;
+                }).join('')}
+              </div>
+            </details>` : '';
+        }
+
+        accounts.addEventListener('change', event => {
+          const account = event.target.dataset.realbyteAccount;
+          if (typeof account !== 'string') return;
+          const category = event.target.value;
+          if (category !== '' && !SAVING_CATEGORIES.some(item => item.id === category)) return;
+          savingsChoices.set(account, category);
+          showPreview();
+        });
+
         function showPreview() {
-          const rows = newRealbyteTransactions(imported.transactions);
-          const skipped = imported.skipped;
+          const { added, changed, skipped } = planRealbyteImport(imported, savingsChoices);
+          const rows = [...added, ...changed].sort((first, second) => second.date.localeCompare(first.date));
           const exclusions = [
-            [imported.transactions.length - rows.length, '중복'],
+            [skipped.duplicate, '중복'],
             [skipped.transfer, '계좌 이체'],
             [skipped.currency, '원화 금액 없음'],
             [skipped.invalid, '형식 미확인'],
           ].filter(([count]) => count > 0).map(([count, label]) => label + ' ' + count.toLocaleString('ko-KR') + '건');
-          const totals = { income: 0, expense: 0 };
+          const totals = { income: 0, expense: 0, saving: 0 };
           rows.forEach(row => { totals[row.type] += row.amount; });
           preview.innerHTML = `
             <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-sm text-slate-700">
-              <p class="font-bold text-slate-900">추가할 내역 ${rows.length.toLocaleString('ko-KR')}건</p>
-              <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)}</p>
+              <p class="font-bold text-slate-900">추가할 내역 ${added.length.toLocaleString('ko-KR')}건</p>
+              ${changed.length ? `<p class="mt-1 font-semibold">기존 내역 ${changed.length.toLocaleString('ko-KR')}건의 저축·투자 분류를 반영합니다.</p>` : ''}
+              <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)} · 저축·투자 ${fmtWon(totals.saving)}</p>
               ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
             </div>
-            ${rows.length ? `<ul aria-label="추가 내역 미리보기" class="divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
+            ${rows.length ? `<ul aria-label="반영할 내역 미리보기" class="divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
               ${rows.slice(0, 5).map(row => `<li class="py-2 flex items-start justify-between gap-2 text-sm">
                 <div class="min-w-0">
                   <p class="truncate font-semibold text-slate-900">${displayText(row.title)}</p>
@@ -3340,6 +3435,7 @@
             </ul>` : ''}
           `;
           save.disabled = !rows.length;
+          save.textContent = changed.length ? '내역 반영' : '내역 추가';
         }
 
         input.addEventListener('change', async () => {
@@ -3347,6 +3443,7 @@
           imported = undefined;
           save.disabled = true;
           preview.replaceChildren();
+          accounts.replaceChildren();
           const file = input.files?.[0];
           if (!file) return;
           input.value = '';
@@ -3359,6 +3456,7 @@
             if (current !== selection || !editBody.contains(input) || editModal.classList.contains('hidden')) return;
             imported = result;
             status.textContent = file.name + ' · 미리보기';
+            showSavingsAccounts();
             showPreview();
           } catch (error) {
             if (current !== selection || !editBody.contains(input)) return;
@@ -3368,12 +3466,16 @@
 
         save.addEventListener('click', () => {
           if (!imported) return;
-          const rows = newRealbyteTransactions(imported.transactions);
-          if (!rows.length) { showPreview(); return; }
-          const [year, month] = rows[0].date.split('-').map(Number);
+          const { added, changed } = planRealbyteImport(imported, savingsChoices);
+          if (!added.length && !changed.length) { showPreview(); return; }
+          const latest = [...added, ...changed].reduce((date, row) => date > row.date ? date : row.date, '');
+          const [year, month] = latest.split('-').map(Number);
+          const changes = new Map(changed.map(row => [row.id, row]));
           const previous = state;
           state = {
-            ...state, transactions: [...state.transactions, ...rows],
+            ...state,
+            transactions: [...state.transactions.map(row => changes.get(row.id) ?? row), ...added],
+            realbyteSavingAccounts: Object.fromEntries(savingsChoices),
             selectedYear: year, selectedMonth: month, selectedDay: null, activeTab: 'month',
           };
           if (!saveState(true)) {
@@ -3384,7 +3486,8 @@
           scheduleCloudSave();
           closeEditModal();
           render();
-          showToast('편한가계부 내역 ' + rows.length.toLocaleString('ko-KR') + '건을 추가했습니다.');
+          const count = added.length + changed.length;
+          showToast('편한가계부 내역 ' + count.toLocaleString('ko-KR') + '건을 반영했습니다.');
         });
       }
 
