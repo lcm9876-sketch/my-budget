@@ -425,6 +425,13 @@
       let meritzManualInFlight = false;
       let meritzRefreshGeneration = 0;
       const MERITZ_ARCHIVE_KEY = 'budget_meritz_archived_v1:';
+      const GOAL_SAVINGS_ID = '__budget_goal_savings_v1';
+      const GOAL_SAVINGS_CACHE = 'budget_goal_savings_v1';
+      const savingsCache = loadGoalSavingsCache();
+      let savedGoalSavings = savingsCache.saved || {};
+      const pendingGoalSavings = savingsCache.pending || { opening: null, moves: {} };
+      let goalSavingsRequest;
+      let goalSavingsGeneration = 0;
 
       function getBudgetAuth(cfg = getSupaConfig()) {
         if (!window.supabase || !cfg.anonKey || cfg.url !== DEFAULT_SUPABASE_URL) return null;
@@ -440,9 +447,14 @@
               meritzLiveStatus = '로그인하면 자동 조회됩니다.';
               meritzReportNextRefresh = 0;
               meritzReportStatus = '';
+              goalSavingsGeneration++;
+              savedGoalSavings = {};
+              saveGoalSavingsCache();
+              if (state.activeTab === 'goal') setTimeout(render, 0);
             } else if (session && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) {
               setTimeout(() => {
                 void refreshSharedMeritz();
+                void syncGoalSavings();
                 if (meritzLiveStatus === '로그인하면 자동 조회됩니다.') meritzNextRefresh = 0;
                 void refreshLiveMeritz();
                 void refreshLiveMeritzReport();
@@ -1778,16 +1790,122 @@
         return `${y}년 ${m}월`;
       }
 
+      function loadGoalSavingsCache() {
+        try { return JSON.parse(localStorage.getItem(GOAL_SAVINGS_CACHE)) || {}; }
+        catch { return {}; }
+      }
+
+      function saveGoalSavingsCache() {
+        try {
+          localStorage.setItem(GOAL_SAVINGS_CACHE, JSON.stringify({
+            saved: savedGoalSavings, pending: pendingGoalSavings,
+          }));
+        } catch {}
+      }
+
+      function seoulTime(ms = Date.now()) {
+        return new Date(ms + 9 * 60 * 60 * 1000).toISOString().slice(0, 19);
+      }
+
+      function goalSavingsOpening() {
+        const saved = savedGoalSavings.opening;
+        const pending = pendingGoalSavings.opening;
+        return pending && (!saved || pending.asOf >= saved.asOf) ? pending : saved;
+      }
+
+      function goalSavingsMoves() {
+        return { ...savedGoalSavings.moves, ...pendingGoalSavings.moves };
+      }
+
+      function goalSavingsAmount(opening = goalSavingsOpening(), now = seoulTime()) {
+        if (!opening) return null;
+        let balance = opening.amount;
+        for (const move of Object.values(goalSavingsMoves())) {
+          if (move.at > opening.asOf && move.at <= now) balance += move.amount;
+        }
+        return balance;
+      }
+
+      function queueGoalSavings(moves, opening = null) {
+        if (!opening && !Object.keys(moves).length) return;
+        pendingGoalSavings.moves = { ...pendingGoalSavings.moves, ...moves };
+        if (opening) pendingGoalSavings.opening = opening;
+        saveGoalSavingsCache();
+        void syncGoalSavings();
+      }
+
+      function syncGoalSavings() {
+        if (goalSavingsRequest || !navigator.onLine) return goalSavingsRequest;
+        const client = getBudgetAuth();
+        if (!client) return;
+        const generation = goalSavingsGeneration;
+        let succeeded = false;
+        goalSavingsRequest = (async () => {
+          const { data: { session } } = await client.auth.getSession();
+          if (!session || generation !== goalSavingsGeneration) return;
+          const { opening, moves } = pendingGoalSavings;
+          const writing = opening || Object.keys(moves).length > 0;
+          const result = writing
+            ? await client.rpc('merge_budget_goal_savings', { p_opening: opening, p_moves: moves })
+            : await client.from('finance_backups').select('data').eq('id', GOAL_SAVINGS_ID).maybeSingle();
+          if (result.error || generation !== goalSavingsGeneration) return;
+
+          const before = goalSavingsAmount();
+          const priorOpening = goalSavingsOpening();
+          savedGoalSavings = (writing ? result.data : result.data?.data) || {};
+          if (pendingGoalSavings.opening === opening) pendingGoalSavings.opening = null;
+          for (const [id, move] of Object.entries(moves)) {
+            if (pendingGoalSavings.moves[id] === move) delete pendingGoalSavings.moves[id];
+          }
+          saveGoalSavingsCache();
+          succeeded = true;
+          if (state.activeTab === 'goal'
+            && (before !== goalSavingsAmount() || priorOpening?.asOf !== goalSavingsOpening()?.asOf || writing)) render();
+        })().catch(() => {}).finally(() => {
+          goalSavingsRequest = null;
+          if (succeeded && (pendingGoalSavings.opening || Object.keys(pendingGoalSavings.moves).length)) {
+            void syncGoalSavings();
+          }
+        });
+        return goalSavingsRequest;
+      }
+
+      function recordManualGoalSaving(transaction) {
+        if (transaction.type !== 'saving' || transaction.category !== 'deposit') return;
+        const now = seoulTime();
+        const at = transaction.date === now.slice(0, 10) ? now : transaction.date + 'T00:00:00';
+        if (at <= (goalSavingsOpening()?.asOf || '')) return;
+        queueGoalSavings({ [transaction.id]: { at, amount: Math.round(transaction.amount) } });
+      }
+
+      function forgetGoalSaving(transaction) {
+        if (!transaction) return;
+        const id = goalSavingId(transaction);
+        const old = goalSavingsMoves()[id];
+        if (old?.amount) queueGoalSavings({ [id]: { ...old, amount: 0 } });
+      }
+
+      function goalSavingId(transaction) {
+        const source = transaction.realbyte;
+        if (!source?.at) return transaction.id;
+        const identity = transaction.id.slice(0, transaction.id.lastIndexOf('_'));
+        return identity + '_' + source.at + '_' + (source.timeOccurrence || 1);
+      }
+
       function goalAssets(account) {
-        return account.linked
-          ? state.goal.assets.map(asset => asset.id === 'stock' ? { ...asset, amount: account.total } : asset)
-          : state.goal.assets;
+        const savings = goalSavingsAmount();
+        return state.goal.assets.map(asset => {
+          if (asset.id === 'stock' && account.linked) return { ...asset, amount: account.total };
+          if (asset.id === 'deposit' && savings != null) return { ...asset, amount: savings };
+          return asset;
+        });
       }
 
       function renderGoalTab() {
         const g = state.goal;
         const account = stockAccount();
         const assets = goalAssets(account);
+        const openingSavings = goalSavingsOpening();
         const totalAsset = assets.reduce((s, a) => s + a.amount, 0);
         const progressPct = g.targetAmount > 0 ? Math.min(100, (totalAsset / g.targetAmount) * 100) : 0;
 
@@ -1867,10 +1985,11 @@
                         <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${a.color}"></span>
                         ${a.name}
                       </span>
-                      <span class="font-bold num text-slate-900">${pct.toFixed(0)}% <span class="text-slate-400 font-normal ml-1">${fmtMan(a.amount)}</span></span>
+                      <span class="font-bold num text-slate-900">${pct > 0 && pct < 0.05 ? '&lt;0.1' : pct.toFixed(1)}% <span class="text-slate-500 font-normal ml-1">${a.id === 'deposit' ? fmtWon(a.amount) : fmtMan(a.amount)}</span></span>
                     </div>
                   `;
                 }).join('')}
+                ${openingSavings ? `<p class="text-[11px] text-slate-500 pt-1">예·적금 기준 ${fmtWon(openingSavings.amount)} · ${displayText(openingSavings.asOf.replace('T', ' ').slice(0,16))} 이후 기록 반영</p>` : ''}
               </div>
             </div>
           </section>
@@ -1888,7 +2007,7 @@
               </div>
             </div>
             <div class="text-xs text-slate-600">
-              ${account.linked ? `주식 계좌 자산 <strong class="num">${fmtWon(account.total)}</strong> · ${meritzAccountTime()}` : '메리츠 계정으로 로그인하면 잔고가 자동으로 반영됩니다.'}
+              ${account.linked ? `주식 계좌 자산 <strong class="num">${fmtWon(account.total)}</strong> · ${meritzAccountTime()}` : '가계부에 로그인하면 메리츠 잔고가 자동으로 반영됩니다.'}
               ${account.incompleteCash ? '<div class="text-amber-700">일부 예수금 미확인</div>' : ''}
               ${meritzLiveStatus ? `<div class="text-slate-500">${displayText(meritzLiveStatus)}</div>` : ''}
             </div>
@@ -2958,8 +3077,11 @@
           render();
         }
         else if (target.dataset.deleteTx) {
-          state.transactions = state.transactions.filter(t => t.id !== target.dataset.deleteTx);
+          const id = target.dataset.deleteTx;
+          const removed = state.transactions.find(transaction => transaction.id === id);
+          state.transactions = state.transactions.filter(t => t.id !== id);
           saveState();
+          forgetGoalSaving(removed);
           render();
           showToast('내역이 삭제되었습니다.');
         }
@@ -3044,7 +3166,9 @@
       }
 
       function openTxModal(defaultDate) {
-        const dStr = defaultDate || `${state.selectedYear}-${String(state.selectedMonth).padStart(2, '0')}-15`;
+        const today = seoulTime().slice(0, 10);
+        const selectedMonth = `${state.selectedYear}-${String(state.selectedMonth).padStart(2, '0')}`;
+        const dStr = defaultDate || (state.activeTab === 'goal' || today.startsWith(selectedMonth) ? today : selectedMonth + '-15');
         document.getElementById('tx-date').value = dStr;
         document.getElementById('tx-amount').value = '';
         document.getElementById('tx-title').value = '';
@@ -3087,15 +3211,17 @@
         const title = document.getElementById('tx-title').value.trim();
         if (!date || !amount || !title) return;
 
-        state.transactions.push({
+        const entry = {
           id: 'tx_' + Date.now(),
           date, type, category, title, amount, kind
-        });
+        };
+        state.transactions.push(entry);
         // Jump to that month if added in same year
         const parts = date.split('-');
         state.selectedYear = Number(parts[0]);
         state.selectedMonth = Number(parts[1]);
         saveState();
+        recordManualGoalSaving(entry);
         closeTxModal();
         render();
         showToast('가계부 내역이 추가되었습니다.');
@@ -3141,16 +3267,18 @@
 
       function openAssetsModal() {
         const account = stockAccount();
+        const assets = goalAssets(account);
         editTitle.textContent = '보유 자산 금액 수정';
         editBody.innerHTML = `
           <div class="space-y-2.5">
-            ${goalAssets(account).map(a => {
+            ${assets.map(a => {
               const automatic = account.linked && a.id === 'stock';
               return `
                 <div>
                   <label class="block text-xs font-semibold text-slate-600 mb-1">${a.name} (원)</label>
                   <input type="number" data-asset-input="${a.id}" step="100000" value="${a.amount}" ${automatic ? 'readonly' : ''} class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm num focus:outline-none focus:ring-2 focus:ring-blue-500" />
                   ${automatic ? '<p class="text-[11px] text-slate-500 mt-1">보유 주식 평가액과 계좌 예수금이 자동 반영됩니다.</p>' : ''}
+                  ${a.id === 'deposit' ? '<p class="text-[11px] text-slate-500 mt-1">잔액을 변경하면 저장 시점이 새 기준이 됩니다.</p>' : ''}
                 </div>
               `;
             }).join('')}
@@ -3166,7 +3294,12 @@
         document.getElementById('save-assets-btn').addEventListener('click', () => {
           editBody.querySelectorAll('[data-asset-input]:not([readonly])').forEach(inp => {
             const item = state.goal.assets.find(a => a.id === inp.dataset.assetInput);
-            if (item) item.amount = Math.max(0, Number(inp.value) || 0);
+            if (!item) return;
+            const amount = Math.max(0, Number(inp.value) || 0);
+            if (item.id === 'deposit' && amount !== assets.find(asset => asset.id === 'deposit').amount) {
+              queueGoalSavings({}, { amount: Math.round(amount), asOf: seoulTime() });
+            }
+            item.amount = amount;
           });
           saveState();
           closeEditModal();
@@ -3389,6 +3522,23 @@
           ? checked.toISOString().slice(0, 10) : '';
       }
 
+      function realbytePostingTime(value, date, xlsx, date1904) {
+        let clock;
+        if (typeof value === 'number') {
+          const parsed = xlsx.SSF.parse_date_code(value, { date1904 });
+          if (parsed) clock = [parsed.H, parsed.M, parsed.S];
+        } else {
+          const match = /[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(realbyteText(value).normalize('NFKC'));
+          if (match) {
+            clock = [Number(match[1]), Number(match[2]), Number(match[3] || 0)];
+            const meridiem = /오전|오후|(?:^|\s)(AM|PM)(?:$|\s)/i.exec(String(value))?.[0]?.trim().toLowerCase();
+            if (meridiem) clock[0] = clock[0] % 12 + (meridiem === '오후' || meridiem === 'pm' ? 12 : 0);
+          }
+        }
+        if (!clock || clock[0] > 23 || clock[1] > 59 || clock[2] > 59) return date + 'T00:00:00';
+        return date + 'T' + clock.map(part => String(part).padStart(2, '0')).join(':');
+      }
+
       function realbyteAmount(value) {
         const text = realbyteText(value).normalize('NFKC').replace(/\s/g, '')
           .replace(/[₩￦]|KRW|원$/gi, '').replace(/^\((.+)\)$/, '-$1').replace(/^−/, '-');
@@ -3420,25 +3570,34 @@
         const typeLabel = realbyteToken(row[columns.type]);
         const sourceType = Object.keys(REALBYTE_TYPES).find(type => REALBYTE_TYPES[type].includes(typeLabel));
         if (sourceType === 'transferIn') return { skip: 'transfer' };
-        if (typeLabel === '차액수입') return { skip: 'balanceIncrease' };
-        if (typeLabel === '차액지출') return { skip: 'balanceDecrease' };
-        const date = realbyteDate(row[columns.date], xlsx, date1904);
-        if (!sourceType) return { skip: 'invalid', reason: '구분 미확인' };
-        if (!date) return { skip: 'invalid', reason: '날짜 오류' };
+        const adjustment = typeLabel === '차액수입' ? 'balanceIncrease' : typeLabel === '차액지출' ? 'balanceDecrease' : '';
+        const dayCell = row[columns.date];
+        const date = realbyteDate(dayCell, xlsx, date1904);
+        if (!sourceType && !adjustment) return { skip: 'invalid', reason: '구분 미확인' };
+        if (!date) return adjustment ? { skip: adjustment } : { skip: 'invalid', reason: '날짜 오류' };
         const currency = realbyteText(row[columns.currency]).toUpperCase() || columns.baseCurrency || 'KRW';
         const won = realbyteAmount(row[columns.won]);
         const isWon = ['KRW', '₩', '￦', '원', '원화'].includes(currency);
-        if (won === null && !isWon) return { skip: 'currency' };
+        if (won === null && !isWon) return { skip: adjustment || 'currency' };
         const amount = won ?? realbyteAmount(row[columns.amount]);
-        if (amount === null) return { skip: 'invalid', reason: '금액 오류' };
+        if (amount === null) return adjustment ? { skip: adjustment } : { skip: 'invalid', reason: '금액 오류' };
 
         const source = {
           account: realbyteText(row[columns.account]),
           category: realbyteText(row[columns.category]),
           subcategory: realbyteText(row[columns.subcategory]),
           memo: realbyteText(row[columns.memo]),
+          sourceType: sourceType || adjustment,
+          at: realbytePostingTime(dayCell, date, xlsx, date1904),
         };
         const originalTitle = realbyteText(row[columns.title]);
+        if (adjustment) {
+          return {
+            skip: adjustment,
+            identity: JSON.stringify([date, adjustment, amount, originalTitle, source.account, source.memo]),
+            transaction: { date, type: adjustment, amount, realbyte: source },
+          };
+        }
         const fields = [date, sourceType, amount, originalTitle, source.account, source.category, source.subcategory, source.memo];
         let type = sourceType;
         let category = '';
@@ -3486,13 +3645,13 @@
             if (entry.skip) {
               skipped[entry.skip]++;
               if (entry.reason) invalidReasons[entry.reason] = (invalidReasons[entry.reason] || 0) + 1;
-              continue;
+              if (!entry.transaction) continue;
             }
-            const count = (occurrences.get(entry.identity) || 0) + 1;
-            occurrences.set(entry.identity, count);
-            const previous = transactions.get(entry.identity);
-            if (!previous || count > previous.count) {
-              transactions.set(entry.identity, { transaction: entry.transaction, count });
+            const rowsForIdentity = occurrences.get(entry.identity) || [];
+            rowsForIdentity.push(entry.transaction);
+            occurrences.set(entry.identity, rowsForIdentity);
+            if (rowsForIdentity.length > (transactions.get(entry.identity)?.length || 0)) {
+              transactions.set(entry.identity, rowsForIdentity);
             }
           }
         }
@@ -3524,16 +3683,63 @@
         }
         const parsed = parseRealbyteWorkbook(workbook, xlsx);
         const encoder = new TextEncoder();
-        const grouped = await Promise.all([...parsed.transactions].map(async ([identity, { transaction, count }]) => {
+        const grouped = await Promise.all([...parsed.transactions].map(async ([identity, rows]) => {
           const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(identity)));
           const hash = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-          return Array.from({ length: count }, (_, index) => ({ ...transaction, id: 'realbyte_' + hash + '_' + (index + 1) }));
+          const timeCounts = new Map();
+          return rows.sort((first, second) => first.realbyte.at.localeCompare(second.realbyte.at))
+            .map((transaction, index) => {
+              const source = transaction.realbyte;
+              const count = (timeCounts.get(source.at) || 0) + 1;
+              timeCounts.set(source.at, count);
+              if (count > 1) source.timeOccurrence = count;
+              return { ...transaction, id: 'realbyte_' + hash + '_' + (index + 1) };
+            });
         }));
-        return { transactions: grouped.flat(), skipped: parsed.skipped, invalidReasons: parsed.invalidReasons };
+        const transactions = [];
+        const balanceAdjustments = [];
+        for (const row of grouped.flat()) {
+          if (row.type === 'balanceIncrease' || row.type === 'balanceDecrease') balanceAdjustments.push(row);
+          else transactions.push(row);
+        }
+        return { transactions, balanceAdjustments, skipped: parsed.skipped, invalidReasons: parsed.invalidReasons };
       }
 
       function realbyteAccountSavings(account, choices) {
         return choices.get(account.toLowerCase()) ?? guessRealbyteSavings(account);
+      }
+
+      function realbyteGoalSavingAmount(transaction, choices) {
+        const { account, destination, sourceType } = transaction.realbyte;
+        const fromDeposit = realbyteAccountSavings(account, choices) === 'deposit';
+        const amount = transaction.amount;
+        if (sourceType === 'transfer') {
+          const toDeposit = realbyteAccountSavings(destination, choices) === 'deposit';
+          return (Number(toDeposit) - Number(fromDeposit)) * Math.abs(amount);
+        }
+        if (sourceType === 'balanceIncrease') return fromDeposit ? Math.abs(amount) : 0;
+        if (sourceType === 'balanceDecrease') return fromDeposit ? -Math.abs(amount) : 0;
+        if (sourceType === 'income') return fromDeposit ? amount : 0;
+        if (sourceType === 'expense' && fromDeposit) return -amount;
+        return transaction.type === 'saving' && transaction.category === 'deposit' ? amount : 0;
+      }
+
+      function planGoalSavingsImport(imported, choices) {
+        const opening = goalSavingsOpening();
+        if (!opening) return {};
+        const current = goalSavingsMoves();
+        const changes = {};
+        for (const row of [...imported.transactions, ...(imported.balanceAdjustments || [])]) {
+          const at = row.realbyte.at;
+          if (at <= opening.asOf) continue;
+          const amount = realbyteGoalSavingAmount(row, choices);
+          const id = goalSavingId(row);
+          const saved = current[id];
+          if ((saved?.amount || 0) !== amount || (amount && saved?.at !== at)) {
+            changes[id] = { at, amount };
+          }
+        }
+        return changes;
       }
 
       function planRealbyteImport(imported, choices) {
@@ -3577,7 +3783,7 @@
           <div id="realbyte-saving-accounts"></div>
           <div id="realbyte-import-preview" class="space-y-2"></div>
           <div class="rounded-xl border border-slate-200 p-3 text-sm text-slate-700">
-            <p>편한가계부 자산 탭의 금액은 현재 잔액입니다. 보유 자산 화면에서 입력하세요.</p>
+            <p>예·적금 기준 잔액 이후의 거래가 1억 목표에 반영됩니다.</p>
             <button type="button" id="realbyte-open-assets" class="mt-2 rounded-lg bg-slate-100 px-3 py-2 font-semibold text-slate-900">보유 자산 금액 수정</button>
           </div>
           <div class="flex justify-end gap-2 pt-1">
@@ -3635,6 +3841,9 @@
 
         function showPreview() {
           const { added, changed, skipped } = planRealbyteImport(imported, savingsChoices);
+          const goalMoves = Object.entries(planGoalSavingsImport(imported, savingsChoices));
+          const current = goalSavingsMoves();
+          const goalChange = goalMoves.reduce((sum, [id, move]) => sum + move.amount - (current[id]?.amount || 0), 0);
           const rows = [...added, ...changed].sort((first, second) => second.date.localeCompare(first.date));
           const exclusions = [
             [skipped.duplicate, '중복'],
@@ -3651,6 +3860,7 @@
               <p class="font-bold text-slate-900">추가할 내역 ${added.length.toLocaleString('ko-KR')}건</p>
               ${changed.length ? `<p class="mt-1 font-semibold">기존 내역 ${changed.length.toLocaleString('ko-KR')}건의 저축·투자 분류를 반영합니다.</p>` : ''}
               <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)} · 저축·투자 ${fmtWon(totals.saving)}</p>
+              ${goalMoves.length ? `<p class="mt-1 text-emerald-800">1억 목표 예·적금 ${fmtSignedWon(goalChange)} · ${goalMoves.length}건</p>` : ''}
               ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
               ${issues.length ? `<p class="text-xs text-slate-600 mt-1">${issues.join(' · ')}</p>` : ''}
               ${balanceAdjustments ? `<p class="mt-1 text-xs text-slate-600">잔액 조정 ${balanceAdjustments.toLocaleString('ko-KR')}건 · 증가 ${skipped.balanceIncrease.toLocaleString('ko-KR')}건 / 감소 ${skipped.balanceDecrease.toLocaleString('ko-KR')}건. 수입·지출 집계에서 제외됩니다.</p>` : ''}
@@ -3667,8 +3877,8 @@
               ${rows.length > 5 ? `<li class="py-2 text-xs text-slate-500">외 ${(rows.length - 5).toLocaleString('ko-KR')}건</li>` : ''}
             </ul>` : ''}
           `;
-          save.disabled = !rows.length;
-          save.textContent = changed.length ? '내역 반영' : '내역 추가';
+          save.disabled = !rows.length && !goalMoves.length;
+          save.textContent = changed.length || !rows.length && goalMoves.length ? '내역 반영' : '내역 추가';
         }
 
         input.addEventListener('click', () => { input.value = ''; });
@@ -3685,7 +3895,7 @@
             if (!/\.(xls[x]?|csv|tsv|txt)$/i.test(file.name)) throw new Error('엑셀(.xls, .xlsx) 또는 CSV 파일을 선택해 주세요.');
             if (file.size > 20 * 1024 * 1024) throw new Error('파일을 연도별로 나눠 다시 선택해 주세요. 한 파일은 20MB까지 읽을 수 있습니다.');
             const xlsx = await loadSpreadsheetReader();
-            const result = await readRealbyteFile(file, xlsx);
+            const [result] = await Promise.all([readRealbyteFile(file, xlsx), syncGoalSavings()]);
             if (current !== selection || !editBody.contains(input) || editModal.classList.contains('hidden')) return;
             imported = result;
             status.textContent = file.name + ' · 미리보기';
@@ -3700,7 +3910,8 @@
         save.addEventListener('click', () => {
           if (!imported) return;
           const { added, changed } = planRealbyteImport(imported, savingsChoices);
-          if (!added.length && !changed.length) { showPreview(); return; }
+          const goalMoves = planGoalSavingsImport(imported, savingsChoices);
+          if (!added.length && !changed.length && !Object.keys(goalMoves).length) { showPreview(); return; }
           const latest = [...added, ...changed].reduce((date, row) => date > row.date ? date : row.date, '');
           const [year, month] = latest.split('-').map(Number);
           const changes = new Map(changed.map(row => [row.id, row]));
@@ -3709,18 +3920,19 @@
             ...state,
             transactions: [...state.transactions.map(row => changes.get(row.id) ?? row), ...added],
             realbyteSavingAccounts: Object.fromEntries(savingsChoices),
-            selectedYear: year, selectedMonth: month, selectedDay: null, activeTab: 'month',
+            ...(latest ? { selectedYear: year, selectedMonth: month, selectedDay: null, activeTab: 'month' } : {}),
           };
           if (!saveState(true)) {
             state = previous;
             status.textContent = '기기 저장 공간이 부족하거나 저장할 수 없습니다. 파일을 나누어 다시 시도해 주세요.';
             return;
           }
+          queueGoalSavings(goalMoves);
           scheduleCloudSave();
           closeEditModal();
           render();
           const count = added.length + changed.length;
-          showToast('편한가계부 내역 ' + count.toLocaleString('ko-KR') + '건을 반영했습니다.');
+          showToast(count ? '편한가계부 내역 ' + count.toLocaleString('ko-KR') + '건을 반영했습니다.' : '예·적금 잔액에 반영했습니다.');
         });
       }
 
@@ -4295,19 +4507,27 @@
         pullFromSupabase(initCfg, null, true);
       }
       void refreshSharedMeritz();
-      window.addEventListener('pageshow', event => { if (event.persisted) void refreshSharedMeritz(); });
+      void syncGoalSavings();
+      window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        void refreshSharedMeritz();
+        void syncGoalSavings();
+      });
       window.addEventListener('online', () => {
+        void syncGoalSavings();
         void refreshSharedMeritz(true);
         void refreshLiveMeritz();
         void refreshLiveMeritzReport();
       });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) return;
+        void syncGoalSavings();
         void refreshSharedMeritz();
         void refreshLiveMeritz();
         void refreshLiveMeritzReport();
       });
       document.addEventListener('click', event => {
+        if (event.target.closest('[data-tab="goal"]')) void syncGoalSavings();
         if (!event.target.closest('[data-tab="stocks"], [data-tab="goal"]')) return;
         void refreshSharedMeritz();
         void refreshLiveMeritz();
@@ -4317,6 +4537,11 @@
       void refreshLiveMeritzReport();
       setInterval(refreshLiveMeritz, 5000);
       setInterval(refreshLiveMeritzReport, 15000);
+      setInterval(() => {
+        if (!document.hidden && (state.activeTab === 'goal' || pendingGoalSavings.opening || Object.keys(pendingGoalSavings.moves).length)) {
+          void syncGoalSavings();
+        }
+      }, 60000);
     })();
   </script>
 </body>
