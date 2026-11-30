@@ -171,7 +171,7 @@
 
   <!-- Edit Asset / Budget Modal -->
   <div id="edit-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-    <div class="bg-white rounded-2xl w-full max-w-md p-5 shadow-xl border border-slate-200">
+    <div class="bg-white rounded-2xl w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 shadow-xl border border-slate-200">
       <div class="flex items-center justify-between mb-4">
         <h3 id="edit-modal-title" class="font-bold text-base text-slate-900">설정 수정</h3>
         <button type="button" id="close-edit-modal" class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700">
@@ -741,23 +741,28 @@
 
       function saveState(skipCloudPush) {
         const nowMs = Date.now();
+        let saved = false;
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+          saved = true;
           localStorage.setItem(LOCAL_TS_KEY, String(nowMs));
           const now = new Date(nowMs);
           const stamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
           localStorage.setItem(LAST_SAVED_KEY, stamp);
         } catch (e) {}
 
-        if (!skipCloudPush) {
-          const cfg = getSupaConfig();
-          if (cfg.autoSync && cfg.url.startsWith('https://') && cfg.anonKey && cfg.syncId) {
-            clearTimeout(autoSyncTimer);
-            updateSyncBadge('syncing');
-            autoSyncTimer = setTimeout(() => {
-              pushToSupabase(cfg, null, true);
-            }, 1200);
-          }
+        if (!skipCloudPush) scheduleCloudSave();
+        return saved;
+      }
+
+      function scheduleCloudSave() {
+        const cfg = getSupaConfig();
+        if (cfg.autoSync && cfg.url.startsWith('https://') && cfg.anonKey && cfg.syncId) {
+          clearTimeout(autoSyncTimer);
+          updateSyncBadge('syncing');
+          autoSyncTimer = setTimeout(() => {
+            pushToSupabase(cfg, null, true);
+          }, 1200);
         }
       }
 
@@ -771,6 +776,11 @@
       function fmtWon(n) {
         const val = Math.round(Number(n) || 0);
         return val.toLocaleString('ko-KR') + '원';
+      }
+
+      function transactionAmountLabel(transaction) {
+        if (transaction.type === 'saving') return '저축 ' + fmtWon(transaction.amount);
+        return fmtSignedWon(transaction.type === 'expense' ? -transaction.amount : transaction.amount);
       }
 
       function fmtSignedWon(n) {
@@ -930,7 +940,7 @@
                   <div class="pl-7 pr-1 pb-3 space-y-1.5">
                     ${incomeItems.length ? incomeItems.map(t => `
                       <div class="flex items-center justify-between text-xs text-slate-600">
-                        <span>${t.title} <span class="text-slate-400">(${t.date.slice(5)})</span></span>
+                        <span>${displayText(t.title)} <span class="text-slate-400">(${t.date.slice(5)})</span></span>
                         <span class="font-semibold num text-slate-800">${fmtWon(t.amount)}</span>
                       </div>
                     `).join('') : '<div class="text-xs text-slate-400">등록된 수입 내역이 없습니다.</div>'}
@@ -979,7 +989,7 @@
                   <div class="pl-7 pr-1 pb-3 space-y-1.5">
                     ${savingItems.length ? savingItems.map(t => `
                       <div class="flex items-center justify-between text-xs text-slate-600">
-                        <span>${t.title}</span>
+                        <span>${displayText(t.title)}</span>
                         <span class="font-semibold num text-slate-800">${fmtWon(t.amount)}</span>
                       </div>
                     `).join('') : '<div class="text-xs text-slate-400">등록된 저축 내역이 없습니다.</div>'}
@@ -1177,18 +1187,19 @@
       function renderTxRow(t) {
         const cat = CAT_MAP[t.category] || { name: '기타', color: '#94A3B8' };
         const amtClass = t.type === 'income' ? 'text-rose-600' : t.type === 'saving' ? 'text-emerald-700' : 'text-slate-900';
-        const prefix = t.type === 'income' ? '+' : t.type === 'saving' ? '저축 ' : '-';
+        const originalDetails = [t.realbyte?.account, t.realbyte?.category, t.realbyte?.subcategory, t.realbyte?.memo].filter(Boolean).join(' · ');
         return `
           <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50/80 border border-slate-100">
             <div class="flex items-center gap-2.5 min-w-0">
               <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${cat.color}"></span>
               <div class="min-w-0">
-                <div class="text-xs font-bold text-slate-800 truncate">${t.title}</div>
+                <div class="text-xs font-bold text-slate-800 truncate">${displayText(t.title)}</div>
                 <div class="text-[11px] text-slate-400">${t.date.slice(5)} · ${cat.name}${t.type==='expense' ? (t.kind==='fixed' ? ' · 고정' : ' · 변동') : ''}</div>
+                ${originalDetails ? `<div class="text-[11px] text-slate-500 truncate" title="${displayText(originalDetails)}">${displayText(originalDetails)}</div>` : ''}
               </div>
             </div>
             <div class="flex items-center gap-2 shrink-0 ml-2">
-              <span class="text-xs font-bold num ${amtClass}">${prefix}${fmtWon(t.amount)}</span>
+              <span class="text-xs font-bold num ${amtClass}">${transactionAmountLabel(t)}</span>
               <button type="button" data-delete-tx="${t.id}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500 transition">
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               </button>
@@ -1471,7 +1482,7 @@
                   <div class="flex items-center gap-2.5 min-w-0">
                     <span class="w-5 h-5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold flex items-center justify-center shrink-0">${i + 1}</span>
                     <div class="min-w-0">
-                      <div class="text-xs font-bold text-slate-800 truncate">${t.title}</div>
+                      <div class="text-xs font-bold text-slate-800 truncate">${displayText(t.title)}</div>
                       <div class="text-[11px] text-slate-400">${t.date} · ${CAT_MAP[t.category]?.name || '기타'}</div>
                     </div>
                   </div>
@@ -3068,6 +3079,322 @@
         jsonImportInput.value = '';
       });
 
+      // 편한가계부 Excel import
+      const REALBYTE_HEADERS = {
+        date: ['날짜', '기간', '일자', '거래일', '거래일시', 'date', 'period', 'dateandtime'],
+        type: ['수입지출', '수입지출이체', '구분', '거래구분', '타입', 'incomeexpense', 'type'],
+        won: ['krw', '원화', '원화금액', '원화환산금액', 'krw금액'],
+        amount: ['금액', '거래금액', 'amount'],
+        currency: ['화폐', '통화', 'currency'],
+        account: ['자산', '자산명', '계좌', '결제수단', 'account', 'accounts'],
+        category: ['분류', '대분류', '카테고리', 'category'],
+        subcategory: ['소분류', '하위분류', 'subcategory'],
+        title: ['내용', '내역', '거래내용', '제목', 'note', 'title'],
+        memo: ['메모', '추가입력', '비고', 'description', 'memo'],
+      };
+      const REALBYTE_CATEGORY_RULES = {
+        income: [
+          ['bonus', /상여|성과급|보너스|인센티브|bonus/i],
+          ['salary', /급여|월급|근로소득|salary|payroll/i],
+        ],
+        expense: [
+          ['housing', /주거|월세|관리비|전기세|공과금|주택|rent|housing|utilities/i],
+          ['food', /식비|식사|외식|식료품|장보기|카페|커피|간식|food|grocer|restaurant|cafe/i],
+          ['transport', /교통|통신|대중교통|주유|주차|택시|자동차|transport|fuel|phone/i],
+          ['health', /의료|건강|병원|약국|치과|운동|health|medical/i],
+          ['event', /경조|선물|축의|조의|gift|donation/i],
+          ['leisure', /여가|여행|취미|문화|영화|숙박|leisure|entertainment|travel/i],
+          ['shopping', /생활|쇼핑|의류|패션|미용|가구|shopping|clothes/i],
+        ],
+      };
+      const realbyteText = value => String(value ?? '').normalize('NFC').trim();
+      const realbyteToken = value => realbyteText(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+      let spreadsheetLoader;
+      function loadSpreadsheetReader() {
+        if (window.XLSX?.version === '0.20.3') return Promise.resolve(window.XLSX);
+        if (!spreadsheetLoader) {
+          spreadsheetLoader = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+            script.integrity = 'sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT';
+            script.crossOrigin = 'anonymous';
+            const fail = () => {
+              clearTimeout(timeout);
+              script.remove();
+              reject(new Error('엑셀 읽기 기능을 불러오지 못했습니다. 연결 상태를 확인하고 파일을 다시 선택해 주세요.'));
+            };
+            const timeout = setTimeout(fail, 12000);
+            script.onerror = fail;
+            script.onload = () => {
+              clearTimeout(timeout);
+              if (window.XLSX?.version === '0.20.3') resolve(window.XLSX);
+              else fail();
+            };
+            document.head.appendChild(script);
+          }).catch(error => {
+            spreadsheetLoader = undefined;
+            throw error;
+          });
+        }
+        return spreadsheetLoader;
+      }
+
+      function realbyteSheetColumns(row) {
+        const headers = row.map(realbyteToken);
+        const columns = Object.fromEntries(Object.entries(REALBYTE_HEADERS).map(([key, labels]) => [
+          key, headers.findIndex(header => labels.includes(header)),
+        ]));
+        if (columns.date < 0 || columns.type < 0 || (columns.won < 0 && columns.amount < 0)) return null;
+        const precedingHeader = realbyteText(row[columns.type - 1]);
+        return { ...columns, baseCurrency: /^[A-Z]{3}$/.test(precedingHeader) ? precedingHeader : '' };
+      }
+
+      function realbyteDate(value, xlsx, date1904) {
+        const text = realbyteText(value).normalize('NFKC');
+        const ymd = /^(\d{4})[-./\s]+(\d{1,2})[-./\s]+(\d{1,2})(?!\d)/.exec(text)
+          || /^(\d{4})(\d{2})(\d{2})$/.exec(text);
+        const mdy = !ymd && /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/.exec(text);
+        let date;
+        if (ymd) date = { y: Number(ymd[1]), m: Number(ymd[2]), d: Number(ymd[3]) };
+        else if (mdy) date = { y: Number(mdy[3]), m: Number(mdy[1]), d: Number(mdy[2]) };
+        else if (typeof value === 'number') date = xlsx.SSF.parse_date_code(value, { date1904 });
+        if (!date || date.y < 1900 || date.y > 9999) return '';
+        const checked = new Date(Date.UTC(date.y, date.m - 1, date.d));
+        return checked.getUTCFullYear() === date.y && checked.getUTCMonth() + 1 === date.m && checked.getUTCDate() === date.d
+          ? checked.toISOString().slice(0, 10) : '';
+      }
+
+      function realbyteAmount(value) {
+        const text = realbyteText(value).normalize('NFKC').replace(/\s/g, '')
+          .replace(/[₩￦]|KRW|원$/gi, '').replace(/^\((.+)\)$/, '-$1').replace(/^−/, '-');
+        if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text)) return null;
+        const valueInWon = Number(text.replace(/,/g, ''));
+        const rounded = Math.sign(valueInWon) * Math.round(Math.abs(valueInWon));
+        return Number.isSafeInteger(rounded) ? rounded : null;
+      }
+
+      function realbyteCategory(type, category, subcategory) {
+        const catalog = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+        const names = [realbyteToken(category), realbyteToken(subcategory)];
+        const exact = catalog.find(item => names.includes(realbyteToken(item.name)) || names.includes(item.id));
+        const matched = REALBYTE_CATEGORY_RULES[type].find(([, pattern]) => pattern.test(category + ' ' + subcategory));
+        return exact?.id ?? matched?.[0] ?? (type === 'income' ? 'side' : 'etc');
+      }
+
+      function readRealbyteRow(row, columns, xlsx, date1904) {
+        const typeLabel = realbyteToken(row[columns.type]);
+        if (/^(?:이체|(?:입금|출금)이체|transfer)/.test(typeLabel)) return { skip: 'transfer' };
+        const type = ['수입', 'income'].includes(typeLabel) ? 'income'
+          : ['지출', 'expense', 'expenses'].includes(typeLabel) ? 'expense' : '';
+        const date = realbyteDate(row[columns.date], xlsx, date1904);
+        if (!type || !date) return { skip: 'invalid' };
+        const currency = realbyteText(row[columns.currency]).toUpperCase() || columns.baseCurrency || 'KRW';
+        const won = realbyteAmount(row[columns.won]);
+        const isWon = ['KRW', '₩', '￦', '원', '원화'].includes(currency);
+        if (won === null && !isWon) return { skip: 'currency' };
+        const amount = won ?? realbyteAmount(row[columns.amount]);
+        if (amount === null) return { skip: 'invalid' };
+
+        const source = {
+          account: realbyteText(row[columns.account]),
+          category: realbyteText(row[columns.category]),
+          subcategory: realbyteText(row[columns.subcategory]),
+          memo: realbyteText(row[columns.memo]),
+        };
+        const originalTitle = realbyteText(row[columns.title]);
+        const category = realbyteCategory(type, source.category, source.subcategory);
+        const identity = JSON.stringify([date, type, amount, originalTitle, source.account, source.category, source.subcategory, source.memo]);
+        return {
+          identity,
+          transaction: {
+            date, type, category, amount,
+            title: originalTitle || source.subcategory || source.category || (type === 'income' ? '수입' : '지출'),
+            kind: CAT_MAP[category]?.defaultKind || (type === 'income' ? 'fixed' : 'variable'),
+            realbyte: source,
+          },
+        };
+      }
+
+      function parseRealbyteWorkbook(workbook, xlsx) {
+        const transactions = new Map();
+        const skipped = { transfer: 0, currency: 0, invalid: 0 };
+        const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
+        let recognized = false;
+        for (const [index, name] of workbook.SheetNames.entries()) {
+          if (workbook.Workbook?.Sheets?.[index]?.Hidden || !workbook.Sheets[name]?.['!ref']) continue;
+          const rows = xlsx.utils.sheet_to_json(workbook.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false });
+          const headerIndex = rows.findIndex(row => realbyteSheetColumns(row));
+          if (headerIndex < 0) continue;
+          recognized = true;
+          const columns = realbyteSheetColumns(rows[headerIndex]);
+          const occurrences = new Map();
+          for (const row of rows.slice(headerIndex + 1)) {
+            if (row.every(value => realbyteText(value) === '') || realbyteSheetColumns(row)) continue;
+            const entry = readRealbyteRow(row, columns, xlsx, date1904);
+            if (entry.skip) {
+              skipped[entry.skip]++;
+              continue;
+            }
+            const count = (occurrences.get(entry.identity) || 0) + 1;
+            occurrences.set(entry.identity, count);
+            const previous = transactions.get(entry.identity);
+            if (!previous || count > previous.count) {
+              transactions.set(entry.identity, { transaction: entry.transaction, count });
+            }
+          }
+        }
+        if (!recognized) throw new Error('날짜, 수입·지출 구분, 금액 열을 찾지 못했습니다. 편한가계부에서 내보낸 거래내역 파일을 선택해 주세요.');
+        return { transactions, skipped };
+      }
+
+      function spreadsheetInput(fileName, buffer) {
+        if (!/\.(csv|tsv|txt)$/i.test(fileName)) return { data: buffer, type: 'array' };
+        const bytes = new Uint8Array(buffer);
+        const bom = (bytes[0] << 8) | bytes[1];
+        if (bom === 0xFFFE || bom === 0xFEFF) {
+          return { data: new TextDecoder(bom === 0xFFFE ? 'utf-16le' : 'utf-16be').decode(bytes), type: 'string' };
+        }
+        try {
+          return { data: new TextDecoder('utf-8', { fatal: true }).decode(bytes), type: 'string' };
+        } catch {
+          return { data: new TextDecoder('euc-kr').decode(bytes), type: 'string' };
+        }
+      }
+
+      async function readRealbyteFile(file, xlsx) {
+        const { data, type } = spreadsheetInput(file.name, await file.arrayBuffer());
+        let workbook;
+        try {
+          workbook = xlsx.read(data, { type, raw: true, cellFormula: false, cellHTML: false, cellText: false, dense: true, codepage: 949 });
+        } catch {
+          throw new Error('파일을 읽지 못했습니다. 비밀번호가 없는 편한가계부 엑셀 파일인지 확인해 주세요.');
+        }
+        const parsed = parseRealbyteWorkbook(workbook, xlsx);
+        const encoder = new TextEncoder();
+        const grouped = await Promise.all([...parsed.transactions].map(async ([identity, { transaction, count }]) => {
+          const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(identity)));
+          const hash = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+          return Array.from({ length: count }, (_, index) => ({ ...transaction, id: 'realbyte_' + hash + '_' + (index + 1) }));
+        }));
+        return { transactions: grouped.flat(), skipped: parsed.skipped };
+      }
+
+      function newRealbyteTransactions(imported) {
+        const existing = new Set(state.transactions.map(transaction => transaction.id));
+        return imported.filter(transaction => !existing.has(transaction.id)).sort((a, b) => b.date.localeCompare(a.date));
+      }
+
+      function openRealbyteImport() {
+        editTitle.textContent = '편한가계부 엑셀 가져오기';
+        editBody.innerHTML = `
+          <div class="space-y-2">
+            <label for="realbyte-import-file" class="block text-sm font-semibold text-slate-800">편한가계부 거래내역 파일</label>
+            <input id="realbyte-import-file" type="file" accept=".xls,.xlsx,.csv,.tsv,.txt" class="block w-full text-sm text-slate-700 file:mr-2 file:py-2 file:px-3 file:border-0 file:rounded-lg file:bg-emerald-50 file:text-emerald-800 file:font-semibold" />
+            <p class="text-xs text-slate-500">편한가계부의 결산 화면에서 엑셀로 내보낸 파일을 선택하세요.</p>
+          </div>
+          <p id="realbyte-import-status" role="status" aria-live="polite" class="text-sm text-slate-700"></p>
+          <div id="realbyte-import-preview" class="space-y-2"></div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" id="realbyte-import-cancel" class="px-4 py-2.5 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100">닫기</button>
+            <button type="button" id="realbyte-import-save" disabled class="px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed">내역 추가</button>
+          </div>
+        `;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+
+        const input = document.getElementById('realbyte-import-file');
+        const status = document.getElementById('realbyte-import-status');
+        const preview = document.getElementById('realbyte-import-preview');
+        const save = document.getElementById('realbyte-import-save');
+        let imported;
+        let selection = 0;
+        document.getElementById('realbyte-import-cancel').addEventListener('click', closeEditModal);
+
+        function showPreview() {
+          const rows = newRealbyteTransactions(imported.transactions);
+          const skipped = imported.skipped;
+          const exclusions = [
+            [imported.transactions.length - rows.length, '중복'],
+            [skipped.transfer, '계좌 이체'],
+            [skipped.currency, '원화 금액 없음'],
+            [skipped.invalid, '형식 미확인'],
+          ].filter(([count]) => count > 0).map(([count, label]) => label + ' ' + count.toLocaleString('ko-KR') + '건');
+          const totals = { income: 0, expense: 0 };
+          rows.forEach(row => { totals[row.type] += row.amount; });
+          preview.innerHTML = `
+            <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-sm text-slate-700">
+              <p class="font-bold text-slate-900">추가할 내역 ${rows.length.toLocaleString('ko-KR')}건</p>
+              <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)}</p>
+              ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
+            </div>
+            ${rows.length ? `<ul aria-label="추가 내역 미리보기" class="divide-y divide-slate-100 rounded-xl border border-slate-200 px-3">
+              ${rows.slice(0, 5).map(row => `<li class="py-2 flex items-start justify-between gap-2 text-sm">
+                <div class="min-w-0">
+                  <p class="truncate font-semibold text-slate-900">${displayText(row.title)}</p>
+                  <p class="text-xs text-slate-600">${row.date} · ${CAT_MAP[row.category].name}</p>
+                </div>
+                <span class="shrink-0 font-semibold">${transactionAmountLabel(row)}</span>
+              </li>`).join('')}
+              ${rows.length > 5 ? `<li class="py-2 text-xs text-slate-500">외 ${(rows.length - 5).toLocaleString('ko-KR')}건</li>` : ''}
+            </ul>` : ''}
+          `;
+          save.disabled = !rows.length;
+        }
+
+        input.addEventListener('change', async () => {
+          const current = ++selection;
+          imported = undefined;
+          save.disabled = true;
+          preview.replaceChildren();
+          const file = input.files?.[0];
+          if (!file) return;
+          input.value = '';
+          status.textContent = '엑셀 파일을 읽는 중입니다.';
+          try {
+            if (!/\.(xls[x]?|csv|tsv|txt)$/i.test(file.name)) throw new Error('엑셀(.xls, .xlsx) 또는 CSV 파일을 선택해 주세요.');
+            if (file.size > 20 * 1024 * 1024) throw new Error('파일을 연도별로 나눠 다시 선택해 주세요. 한 파일은 20MB까지 읽을 수 있습니다.');
+            const xlsx = await loadSpreadsheetReader();
+            const result = await readRealbyteFile(file, xlsx);
+            if (current !== selection || !editBody.contains(input) || editModal.classList.contains('hidden')) return;
+            imported = result;
+            status.textContent = file.name + ' · 미리보기';
+            showPreview();
+          } catch (error) {
+            if (current !== selection || !editBody.contains(input)) return;
+            status.textContent = error instanceof Error ? error.message : '파일을 읽지 못했습니다.';
+          }
+        });
+
+        save.addEventListener('click', () => {
+          if (!imported) return;
+          const rows = newRealbyteTransactions(imported.transactions);
+          if (!rows.length) { showPreview(); return; }
+          const [year, month] = rows[0].date.split('-').map(Number);
+          const previous = state;
+          state = {
+            ...state, transactions: [...state.transactions, ...rows],
+            selectedYear: year, selectedMonth: month, selectedDay: null, activeTab: 'month',
+          };
+          if (!saveState(true)) {
+            state = previous;
+            status.textContent = '기기 저장 공간이 부족하거나 저장할 수 없습니다. 파일을 나누어 다시 시도해 주세요.';
+            return;
+          }
+          scheduleCloudSave();
+          closeEditModal();
+          render();
+          showToast('편한가계부 내역 ' + rows.length.toLocaleString('ko-KR') + '건을 추가했습니다.');
+        });
+      }
+
+      function csvText(value) {
+        const text = String(value ?? '');
+        // Spreadsheet applications may interpret quoted CSV values as formulas.
+        const safe = /^[\s\uFEFF]*[=+\-@]/.test(text) ? "'" + text : text;
+        return '"' + safe.replace(/"/g, '""') + '"';
+      }
+
       function exportCsvFile() {
         const headers = ['날짜', '구분', '카테고리', '지출성격', '내용', '금액'];
         const typeLabel = { income: '수입', expense: '지출', saving: '저축' };
@@ -3079,7 +3406,7 @@
             typeLabel[t.type] || t.type,
             (CAT_MAP[t.category] && CAT_MAP[t.category].name) || t.category,
             t.type === 'expense' ? (kindLabel[t.kind] || '변동비') : '-',
-            `"${String(t.title || '').replace(/"/g, '""')}"`,
+            csvText(t.title),
             t.amount
           ].join(','));
         const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
@@ -3256,6 +3583,7 @@
               <button type="button" id="btn-import-json" class="py-2 px-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-800">파일 불러오기</button>
               <button type="button" id="btn-export-csv" class="py-2 px-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-emerald-700">엑셀(.csv)</button>
             </div>
+            <button type="button" id="btn-open-realbyte-import" class="w-full py-2.5 rounded-xl border border-emerald-300 bg-white text-emerald-800 text-sm font-semibold hover:bg-emerald-50">편한가계부 엑셀 가져오기</button>
           </div>
 
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
@@ -3297,6 +3625,7 @@
         document.getElementById('btn-export-json').addEventListener('click', exportBackupJson);
         document.getElementById('btn-import-json').addEventListener('click', () => jsonImportInput.click());
         document.getElementById('btn-export-csv').addEventListener('click', exportCsvFile);
+        document.getElementById('btn-open-realbyte-import').addEventListener('click', openRealbyteImport);
         document.getElementById('btn-clear-all-data').addEventListener('click', openClearConfirmModal);
 
         const readFormCfg = () => ({
@@ -3637,3 +3966,4 @@
   </script>
 </body>
 </html>
+
