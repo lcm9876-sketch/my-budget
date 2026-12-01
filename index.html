@@ -156,6 +156,15 @@
           </div>
         </div>
 
+        <label id="tx-tax-payment-wrap" class="block text-xs font-semibold text-slate-600">결제수단
+          <select id="tx-tax-payment" class="mt-1 w-full rounded-xl border border-slate-200 bg-white p-2 text-sm">
+            <option value="">미지정</option>
+            <option value="credit">신용카드</option>
+            <option value="debitCash">체크카드·현금영수증</option>
+            <option value="exclude">집계 제외</option>
+          </select>
+        </label>
+
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">내용 / 메모</label>
           <input type="text" id="tx-title" required placeholder="예: 점심 식사, 월세, 적금 자동이체" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
@@ -1572,8 +1581,44 @@
       }
 
       // ================= TAB 4: 절세 (Tax Saving Simulator) =================
-      function computeTaxEstimates() {
-        const t = state.tax;
+      const TAX_CARD_METHODS = {
+        credit: '신용카드',
+        debitCash: '체크카드·현금영수증',
+        exclude: '집계 제외',
+      };
+
+      function detectedTaxPayment(account) {
+        const label = realbyteToken(account);
+        if (/체크카드|직불카드|현금영수증|debitcard|cashreceipt|체크$/.test(label)) return 'debitCash';
+        if (/신용카드|creditcard/.test(label)) return 'credit';
+        return '';
+      }
+
+      function budgetCardSpend(transactions, year, accountRules) {
+        const totals = { creditCardSpend: 0, debitCashSpend: 0, marketTransitSpend: 0 };
+        const accounts = new Map();
+        let unmatched = 0;
+        for (const entry of transactions) {
+          if (entry.type !== 'expense' || !String(entry.date).startsWith(year + '-') || !Number.isFinite(entry.amount)) continue;
+          const original = entry.realbyte;
+          const account = realbyteText(original?.account);
+          const key = 'account:' + realbyteToken(account);
+          const label = [original?.category, original?.subcategory, entry.title].map(realbyteToken).join(' ');
+          const foreign = original?.currency && !['KRW', '₩', '￦', '원', '원화'].includes(original.currency);
+          if (foreign || /해외결제|해외사용|국외사용|자동차세|재산세|국세|지방세|보험료|전기요금|수도요금|가스요금|아파트관리비|통신요금/.test(label)) continue;
+
+          const method = entry.taxPayment || accountRules?.[key] || detectedTaxPayment(account);
+          if (account && !entry.taxPayment && !accounts.has(key)) accounts.set(key, { name: account, method });
+          if (method === 'credit') totals.creditCardSpend += entry.amount;
+          else if (method === 'debitCash') totals.debitCashSpend += entry.amount;
+          else if (method !== 'exclude') unmatched++;
+        }
+        totals.creditCardSpend = Math.max(0, totals.creditCardSpend);
+        totals.debitCashSpend = Math.max(0, totals.debitCashSpend);
+        return { totals, accounts, unmatched };
+      }
+
+      function computeTaxEstimates(t) {
         const threshold = Math.round(t.annualSalary * 0.25);
         const totalSpend = t.creditCardSpend + t.debitCashSpend + t.marketTransitSpend;
         const excess = Math.max(0, totalSpend - threshold);
@@ -1659,11 +1704,17 @@
       }
 
       function renderTaxTab() {
-        const t = state.tax;
-        const calc = computeTaxEstimates();
-        const cardTotal = Math.max(t.creditCardSpend + t.debitCashSpend + t.marketTransitSpend, 1);
-        const creditShare = Math.round((t.creditCardSpend / cardTotal) * 100);
-        const debitShare = 100 - creditShare;
+        const currentYear = Number(seoulTime().slice(0, 4));
+        const year = state.tax.cardYear || currentYear;
+        const auto = state.tax.cardMode !== 'manual';
+        const ledger = budgetCardSpend(state.transactions, year, state.tax.cardAccounts);
+        const t = auto ? { ...state.tax, ...ledger.totals } : state.tax;
+        const calc = computeTaxEstimates(t);
+        const creditShare = calc.totalSpend ? Math.round(t.creditCardSpend / calc.totalSpend * 100) : 0;
+        const debitShare = calc.totalSpend ? 100 - creditShare : 0;
+        const years = [...new Set([currentYear, year, ...state.transactions.map(row => Number(String(row.date).slice(0, 4)))])]
+          .filter(value => Number.isInteger(value) && value >= 1900 && value <= currentYear)
+          .sort((left, right) => right - left);
 
         return `
           <!-- Deep Navy Tax Refund Hero -->
@@ -1684,6 +1735,33 @@
               <h3 class="text-sm font-bold text-slate-900">신용카드 · 체크카드 비율 분석</h3>
               <span class="text-xs font-bold num text-slate-700">총 ${fmtWon(calc.totalSpend)}</span>
             </div>
+            <div class="flex flex-wrap gap-2">
+              <select aria-label="카드 사용액 집계 방식" data-tax-setting="cardMode" class="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs">
+                <option value="auto" ${auto ? 'selected' : ''}>가계부 자동 합산</option>
+                <option value="manual" ${auto ? '' : 'selected'}>직접 입력</option>
+              </select>
+              ${auto ? `<select aria-label="카드 사용액 집계 연도" data-tax-setting="cardYear" class="rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs">
+                ${years.map(option => `<option value="${option}" ${year === option ? 'selected' : ''}>${option}년</option>`).join('')}
+              </select>` : ''}
+            </div>
+            ${auto ? `
+              <dl class="grid grid-cols-2 gap-2 text-xs">
+                <div class="rounded-xl bg-slate-50 p-3"><dt>신용카드</dt><dd class="font-bold num">${fmtWon(t.creditCardSpend)}</dd></div>
+                <div class="rounded-xl bg-slate-50 p-3"><dt>체크카드·현금영수증</dt><dd class="font-bold num">${fmtWon(t.debitCashSpend)}</dd></div>
+              </dl>
+              ${ledger.unmatched ? `<p class="text-xs text-amber-800">결제수단 미지정 ${ledger.unmatched.toLocaleString('ko-KR')}건</p>` : ''}
+              ${ledger.accounts.size ? `<details id="tax-card-accounts" class="rounded-xl border border-slate-200 p-3 text-xs" ${state.tax.cardAccountsOpen ? 'open' : ''}>
+                <summary class="cursor-pointer font-bold">편한가계부 결제수단 설정</summary>
+                <div class="mt-2 space-y-2">${[...ledger.accounts].map(([key, account]) => `<label class="grid grid-cols-2 items-center gap-2">
+                  <span class="break-all">${displayText(account.name)}</span>
+                  <select data-tax-account="${displayText(key)}" class="rounded-lg border border-slate-200 bg-white p-2">
+                    <option value="">${detectedTaxPayment(account.name) ? '자동: ' + TAX_CARD_METHODS[detectedTaxPayment(account.name)] : '미지정'}</option>
+                    ${Object.entries(TAX_CARD_METHODS).map(([value, label]) => `<option value="${value}" ${state.tax.cardAccounts?.[key] === value ? 'selected' : ''}>${label}</option>`).join('')}
+                  </select>
+                </label>`).join('')}</div>
+              </details>` : ''}
+              <p class="text-[11px] text-slate-500">가계부 결제 기록 기준 예상치입니다. 최종 공제 대상 사용액은 홈택스 연말정산 간소화 자료에서 확인하세요.</p>
+            ` : ''}
 
             <div class="h-3.5 rounded-full overflow-hidden flex bg-slate-100">
               <div class="bg-amber-400 h-full" style="width:${creditShare}%"></div>
@@ -1710,6 +1788,7 @@
                 </div>
                 <input type="range" data-tax-slider="annualSalary" min="25000000" max="120000000" step="1000000" value="${t.annualSalary}" class="w-full" />
               </div>
+              ${!auto ? `
               <div>
                 <div class="flex justify-between text-xs mb-1">
                   <span class="font-semibold text-slate-600">신용카드 연간 사용액</span>
@@ -1724,6 +1803,7 @@
                 </div>
                 <input type="range" data-tax-slider="debitCashSpend" min="0" max="25000000" step="500000" value="${t.debitCashSpend}" class="w-full" />
               </div>
+              ` : ''}
             </div>
           </section>
 
@@ -3064,6 +3144,27 @@
           render();
         });
 
+        container.querySelector('#tax-card-accounts')?.addEventListener('toggle', event => {
+          state.tax.cardAccountsOpen = event.currentTarget.open;
+        });
+
+        container.querySelectorAll('[data-tax-setting], [data-tax-account]').forEach(select => {
+          select.addEventListener('change', () => {
+            const account = select.dataset.taxAccount;
+            if (account) {
+              const accounts = state.tax.cardAccounts ||= {};
+              if (select.value) accounts[account] = select.value;
+              else delete accounts[account];
+              state.tax.cardAccountsOpen = true;
+            } else {
+              const setting = select.dataset.taxSetting;
+              state.tax[setting] = setting === 'cardYear' ? Number(select.value) : select.value;
+            }
+            saveState();
+            render();
+          });
+        });
+
         // Tax checkboxes
         container.querySelectorAll('[data-tax-check]').forEach(cb => {
           cb.addEventListener('change', e => {
@@ -3243,6 +3344,7 @@
         document.getElementById('tx-date').value = dStr;
         document.getElementById('tx-amount').value = '';
         document.getElementById('tx-title').value = '';
+        document.getElementById('tx-tax-payment').value = '';
         setTxType('expense');
         txModal.classList.remove('hidden');
         txModal.classList.add('flex');
@@ -3255,6 +3357,7 @@
 
       function setTxType(type) {
         txTypeInput.value = type;
+        document.getElementById('tx-tax-payment-wrap').classList.toggle('hidden', type !== 'expense');
         document.querySelectorAll('.tx-type-btn').forEach(b => {
           const act = b.dataset.txType === type;
           b.className = 'tx-type-btn py-1.5 rounded-lg text-xs transition ' + (act
@@ -3284,8 +3387,10 @@
 
         const entry = {
           id: 'tx_' + Date.now(),
-          date, type, category, title, amount, kind
+          date, type, category, title, amount, kind,
         };
+        const payment = document.getElementById('tx-tax-payment').value;
+        if (type === 'expense' && payment) entry.taxPayment = payment;
         state.transactions.push(entry);
         // Jump to that month if added in same year
         const parts = date.split('-');
@@ -3659,6 +3764,7 @@
           subcategory: realbyteText(row[columns.subcategory]),
           memo: realbyteText(row[columns.memo]),
           sourceType: sourceType || adjustment,
+          currency,
           at: realbytePostingTime(dayCell, date, xlsx, date1904),
         };
         const originalTitle = realbyteText(row[columns.title]);
