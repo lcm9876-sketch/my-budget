@@ -369,8 +369,36 @@
         };
       }
 
+      const sampleState = createDefaultState();
+      const sampleTransactions = new Map(sampleState.transactions.map(row => [row.id, row]));
+
+      function normalizeBudgetData(data) {
+        const transactions = data.transactions.filter(row => {
+          const sample = sampleTransactions.get(row.id);
+          return !sample || row.realbyte || ['date', 'type', 'category', 'title', 'amount', 'kind']
+            .some(field => row[field] !== sample[field]);
+        });
+        if (transactions.length === data.transactions.length) return data;
+
+        const assets = data.goal?.assets;
+        const sampleBalances = sampleState.goal.assets.filter(asset => asset.id !== 'stock');
+        const sampleAssets = sampleBalances.every(sample =>
+          assets?.some(asset => asset.id === sample.id && asset.amount === sample.amount));
+        if (!sampleAssets) return { ...data, transactions };
+
+        const cleaned = assets.map(asset => {
+          const sample = sampleState.goal.assets.find(item => item.id === asset.id);
+          return sample?.amount === asset.amount ? { ...asset, amount: 0 } : asset;
+        });
+        return { ...data, transactions, goal: { ...data.goal, assets: cleaned } };
+      }
+
       function createEmptyState() {
         const base = createDefaultState();
+        const [year, month] = seoulTime().split('-').map(Number);
+        base.selectedYear = year;
+        base.selectedMonth = month;
+        base.stockSelectedMonth = month;
         base.transactions = [];
         base.goal.assets = base.goal.assets.map(a => ({ ...a, amount: 0 }));
         base.goal.memo = '';
@@ -400,14 +428,15 @@
               if (!parsed.usdRate) parsed.usdRate = 1380;
               if (!parsed.stockSubView) parsed.stockSubView = 'trend';
               if (!parsed.stockSelectedMonth) parsed.stockSelectedMonth = 11;
-              return parsed;
+              return normalizeBudgetData(parsed);
             }
           }
         } catch (e) {}
-        return createDefaultState();
+        return createEmptyState();
       }
 
-      let state = loadState();
+      const samplePreview = new URLSearchParams(location.search).get('demo') === '1';
+      let state = samplePreview ? createDefaultState() : loadState();
       let activeCharts = [];
 
       const DEFAULT_SUPABASE_URL = 'https://qqazflhuuqtzdurgcjyo.supabase.co';
@@ -444,6 +473,7 @@
       let goalSavingsGeneration = 0;
 
       function getBudgetAuth(cfg = getSupaConfig()) {
+        if (samplePreview) return null;
         if (!window.supabase || !cfg.anonKey || cfg.url !== DEFAULT_SUPABASE_URL) return null;
         if (budgetAuthKey !== cfg.anonKey) {
           budgetAuthKey = cfg.anonKey;
@@ -676,6 +706,7 @@
       }
 
       function cacheMeritzLocally() {
+        if (samplePreview) return;
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
       }
 
@@ -707,6 +738,7 @@
       }
 
       async function refreshSharedMeritz(force = false) {
+        if (samplePreview) return false;
         if (sharedMeritzRequest) {
           if (!force) return sharedMeritzRequest;
           await sharedMeritzRequest;
@@ -814,7 +846,13 @@
         }
       }
 
+      function saveViewState() {
+        if (samplePreview) return;
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+      }
+
       function saveState(skipCloudPush) {
+        if (samplePreview) return true;
         const nowMs = Date.now();
         let saved = false;
         try {
@@ -832,7 +870,7 @@
 
       function scheduleCloudSave() {
         const cfg = getSupaConfig();
-        if (cfg.autoSync && cfg.url.startsWith('https://') && cfg.anonKey && cfg.syncId) {
+        if (!samplePreview && cfg.autoSync && cfg.url.startsWith('https://') && cfg.anonKey && cfg.syncId) {
           clearTimeout(autoSyncTimer);
           updateSyncBadge('syncing');
           autoSyncTimer = setTimeout(() => {
@@ -909,7 +947,7 @@
         state.selectedYear = y;
         state.selectedMonth = m;
         state.selectedDay = null;
-        saveState();
+        saveViewState();
         render();
       }
 
@@ -1436,7 +1474,11 @@
         const totalExp = months.reduce((a, b) => a + b.expense, 0);
         const totalNet = totalInc - totalExp;
         const annualRate = totalInc > 0 ? (totalNet / totalInc) * 100 : 0;
-        const avgMonthlyNet = Math.round(totalNet / 12);
+        const totalSaving = months.reduce((sum, month) => sum + month.saving, 0);
+        const recordedMonths = months.filter(month => month.txs.length);
+        const monthCount = recordedMonths.length;
+        const txCount = recordedMonths.reduce((sum, month) => sum + month.txs.length, 0);
+        const avgMonthlyNet = monthCount ? Math.round(totalNet / monthCount) : 0;
 
         const annualCats = {};
         months.forEach(m => {
@@ -1454,8 +1496,10 @@
           .sort((a, b) => b.amount - a.amount)
           .slice(0, 5);
 
-        const bestMonthIdx = months.reduce((best, cur, idx, arr) => cur.netSurplus > arr[best].netSurplus ? idx : best, 0);
-        const worstMonthIdx = months.reduce((worst, cur, idx, arr) => cur.netSurplus < arr[worst].netSurplus ? idx : worst, 0);
+        const bestMonth = months.reduce((best, month, index) => month.txs.length
+          && (!best || month.netSurplus > best.netSurplus) ? { ...month, number: index + 1 } : best, null);
+        const worstMonth = months.reduce((worst, month, index) => month.txs.length
+          && (!worst || month.netSurplus < worst.netSurplus) ? { ...month, number: index + 1 } : worst, null);
 
         return `
           <!-- Year Selector -->
@@ -1471,7 +1515,7 @@
 
           <!-- Deep Navy Hero Card -->
           <section class="navy-hero rounded-2xl p-5 text-white shadow-md">
-            <div class="text-xs text-blue-200 font-medium">${y}년 누적 순저축 · 12개월 결산</div>
+            <div class="text-xs text-blue-200 font-medium">${y}년 누적 수입−지출 · ${txCount.toLocaleString('ko-KR')}건</div>
             <div class="flex items-baseline gap-2.5 mt-1.5 flex-wrap">
               <span class="text-3xl font-extrabold num tracking-tight">${fmtSignedWon(totalNet)}</span>
               <span class="px-2 py-0.5 rounded-full bg-white/15 text-xs font-bold text-blue-100">저축률 ${annualRate.toFixed(1)}%</span>
@@ -1480,6 +1524,8 @@
               <div>연간 총수입 <strong class="text-white num block sm:inline sm:ml-1">${fmtWon(totalInc)}</strong></div>
               <div>연간 총지출 <strong class="text-white num block sm:inline sm:ml-1">${fmtWon(totalExp)}</strong></div>
             </div>
+            <div class="mt-3 text-xs text-blue-100">기록된 저축·투자 <strong class="text-white num ml-1">${fmtWon(totalSaving)}</strong></div>
+            ${txCount ? '' : '<p class="mt-2 text-xs text-blue-100">이 연도의 가계부 내역이 없습니다. 자동연동·백업에서 기존 기록을 불러올 수 있습니다.</p>'}
           </section>
 
           <!-- Monthly Cashflow Bar Chart -->
@@ -1518,7 +1564,7 @@
                       <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color}"></span>
                       <div>
                         <div class="text-xs font-bold text-slate-800">${c.name}</div>
-                        <div class="text-[11px] text-slate-400">월평균 ${fmtMan(c.amount / 12)} · ${pct.toFixed(1)}%</div>
+                        <div class="text-[11px] text-slate-400">기록 월 평균 ${fmtMan(monthCount ? c.amount / monthCount : 0)} · ${pct.toFixed(1)}%</div>
                       </div>
                     </div>
                     <span class="text-xs font-bold num text-slate-900">${fmtWon(c.amount)}</span>
@@ -1535,12 +1581,12 @@
               <div class="rounded-xl p-3.5 bg-rose-50/70 border border-rose-100">
                 <div class="text-[11px] font-semibold text-rose-700">연간 저축률</div>
                 <div class="text-xl font-extrabold num text-rose-600 mt-0.5">${annualRate.toFixed(1)}%</div>
-                <div class="text-[11px] text-slate-500 mt-0.5">월평균 ${fmtWon(avgMonthlyNet)}</div>
+                <div class="text-[11px] text-slate-500 mt-0.5">기록 월 평균 ${fmtWon(avgMonthlyNet)}</div>
               </div>
               <div class="rounded-xl p-3.5 bg-slate-50 border border-slate-200/70">
                 <div class="text-[11px] font-semibold text-slate-500">최고 저축 월</div>
-                <div class="text-xl font-extrabold text-slate-900 mt-0.5">${bestMonthIdx + 1}월</div>
-                <div class="text-[11px] text-slate-500 mt-0.5 num">${fmtSignedWon(months[bestMonthIdx].netSurplus)}</div>
+                <div class="text-xl font-extrabold text-slate-900 mt-0.5">${bestMonth ? bestMonth.number + '월' : '기록 없음'}</div>
+                <div class="text-[11px] text-slate-500 mt-0.5 num">${bestMonth ? fmtSignedWon(bestMonth.netSurplus) : ''}</div>
               </div>
             </div>
             <div class="relative h-48">
@@ -1572,8 +1618,8 @@
             <h3 class="text-sm font-bold text-slate-900 mb-2">올해 재무 인사이트</h3>
             <p class="text-xs text-slate-600 leading-relaxed">
               ${y}년에는 총 <strong>${fmtWon(totalNet)}</strong>을 순저축하며 <strong>${annualRate.toFixed(1)}%</strong>의 저축률을 기록했어요.
-              가장 저축이 많았던 달은 <strong>${bestMonthIdx + 1}월(${fmtSignedWon(months[bestMonthIdx].netSurplus)})</strong>,
-              지출이 집중된 달은 <strong>${worstMonthIdx + 1}월(${fmtSignedWon(months[worstMonthIdx].netSurplus)})</strong>이었습니다.
+              ${bestMonth ? `수입에서 지출을 뺀 금액이 가장 높은 달은 <strong>${bestMonth.number}월 (${fmtSignedWon(bestMonth.netSurplus)})</strong>입니다.` : ''}
+              ${worstMonth ? `수입에서 지출을 뺀 금액이 가장 낮은 달은 <strong>${worstMonth.number}월 (${fmtSignedWon(worstMonth.netSurplus)})</strong>입니다.` : '집계할 거래가 없습니다.'}
               가장 비중이 큰 지출 항목은 <strong>${rankedCats[0].name}</strong>(${fmtWon(rankedCats[0].amount)})입니다.
             </p>
           </section>
@@ -1974,8 +2020,7 @@
       }
 
       function addMonthsLabel(monthsFromNow) {
-        const baseYear = 2026;
-        const baseMonth = 11;
+        const [baseYear, baseMonth] = seoulTime().split('-').map(Number);
         const total = (baseYear * 12 + (baseMonth - 1)) + monthsFromNow;
         const y = Math.floor(total / 12);
         const m = (total % 12) + 1;
@@ -2010,7 +2055,7 @@
       }
 
       function goalSavingsAmount(opening = goalSavingsOpening(), now = seoulTime()) {
-        if (!opening) return null;
+        if (samplePreview || !opening) return null;
         let balance = opening.amount;
         for (const move of Object.values(goalSavingsMoves())) {
           if (move.at > opening.asOf && move.at <= now) balance += move.amount;
@@ -2019,7 +2064,7 @@
       }
 
       function queueGoalSavings(moves, opening = null) {
-        if (!opening && !Object.keys(moves).length) return;
+        if (samplePreview || (!opening && !Object.keys(moves).length)) return;
         pendingGoalSavings.moves = { ...pendingGoalSavings.moves, ...moves };
         if (opening) pendingGoalSavings.opening = opening;
         saveGoalSavingsCache();
@@ -2097,9 +2142,9 @@
         const g = state.goal;
         const account = stockAccount();
         const assets = goalAssets(account);
-        const openingSavings = goalSavingsOpening();
+        const openingSavings = samplePreview ? null : goalSavingsOpening();
         const totalAsset = assets.reduce((s, a) => s + a.amount, 0);
-        const progressPct = g.targetAmount > 0 ? Math.min(100, (totalAsset / g.targetAmount) * 100) : 0;
+        const progressPct = g.targetAmount > 0 ? Math.max(0, (totalAsset / g.targetAmount) * 100) : 0;
 
         const scenarios = {
           conservative: { name: '보수적 (예·적금 중심)', rate: 3.0, monthly: g.monthlyContribution, desc: '연 3.0% · 원금 안정형' },
@@ -2138,7 +2183,7 @@
             </div>
 
             <div class="h-2.5 bg-white/20 rounded-full overflow-hidden mt-3">
-              <div class="h-full bg-emerald-400 rounded-full transition-all duration-300" style="width:${progressPct}%"></div>
+              <div class="h-full bg-emerald-400 rounded-full transition-all duration-300" style="width:${Math.min(100, progressPct)}%"></div>
             </div>
             <div class="flex justify-between text-[11px] text-blue-200 mt-1.5 num">
               <span>남은 금액 ${fmtWon(Math.max(0, g.targetAmount - totalAsset))}</span>
@@ -2177,7 +2222,7 @@
                         <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${a.color}"></span>
                         ${a.name}
                       </span>
-                      <span class="font-bold num text-slate-900">${pct > 0 && pct < 0.05 ? '&lt;0.1' : pct.toFixed(1)}% <span class="text-slate-500 font-normal ml-1">${a.id === 'deposit' ? fmtWon(a.amount) : fmtMan(a.amount)}</span></span>
+                      <span class="font-bold num text-slate-900">${pct > 0 && pct < 0.05 ? '&lt;0.1' : pct.toFixed(1)}% <span class="text-slate-500 font-normal ml-1">${fmtWon(a.amount)}</span></span>
                     </div>
                   `;
                 }).join('')}
@@ -3294,7 +3339,7 @@
         const btn = e.target.closest('.tab-btn');
         if (!btn) return;
         state.activeTab = btn.dataset.tab;
-        saveState();
+        saveViewState();
         render();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
@@ -3305,8 +3350,8 @@
 
         if (target.dataset.action === 'prev-month') shiftMonth(-1);
         else if (target.dataset.action === 'next-month') shiftMonth(1);
-        else if (target.dataset.action === 'prev-year') { state.selectedYear -= 1; saveState(); render(); }
-        else if (target.dataset.action === 'next-year') { state.selectedYear += 1; saveState(); render(); }
+        else if (target.dataset.action === 'prev-year') { state.selectedYear -= 1; saveViewState(); render(); }
+        else if (target.dataset.action === 'next-year') { state.selectedYear += 1; saveViewState(); render(); }
         else if (target.dataset.toggleGroup) {
           const g = target.dataset.toggleGroup;
           state.expandedGroups[g] = !state.expandedGroups[g];
@@ -3577,8 +3622,8 @@
               <div class="text-[11px] text-rose-600 mt-0.5">모든 샘플 내역과 자산을 0원으로 초기화합니다.</div>
             </button>
             <button type="button" id="btn-choice-sample" class="w-full p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-left">
-              <div class="text-xs font-bold text-slate-800">샘플 데이터로 되돌리기</div>
-              <div class="text-[11px] text-slate-500 mt-0.5">테스트용 2026년 가계부 샘플 데이터를 다시 불러옵니다.</div>
+              <div class="text-xs font-bold text-slate-800">샘플 데이터 미리보기</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">실제 가계부 기록을 유지하면서 테스트용 예제를 표시합니다.</div>
             </button>
           </div>
           <div class="flex justify-end pt-2">
@@ -3590,13 +3635,8 @@
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
         document.getElementById('btn-choice-empty').addEventListener('click', openClearConfirmModal);
         document.getElementById('btn-choice-sample').addEventListener('click', () => {
-          clearTimeout(autoSyncTimer);
-          setSupaConfig({ ...getSupaConfig(), autoSync: false });
-          state = createDefaultState();
-          saveState(true);
+          window.open(location.pathname + '?demo=1', '_blank', 'noopener');
           closeEditModal();
-          render();
-          showToast('샘플 데이터로 복원되었습니다.');
         });
       });
 
@@ -3674,7 +3714,7 @@
               showToast('올바른 백업 파일 형식이 아닙니다.');
               return;
             }
-            state = parsed;
+            state = normalizeBudgetData(parsed);
             saveState();
             closeEditModal();
             render();
@@ -4232,6 +4272,7 @@
       }
 
       async function pushToSupabase(cfg, statusEl, silent) {
+        if (samplePreview) return;
         if (!cfg.url || !cfg.url.startsWith('https://') || !cfg.anonKey || !cfg.syncId) {
           if (statusEl) {
             statusEl.textContent = 'Supabase URL, Anon Key, 나만의 동기화 키를 모두 입력해 주세요.';
@@ -4283,6 +4324,7 @@
       }
 
       async function pullFromSupabase(cfg, statusEl, silent) {
+        if (samplePreview) return;
         if (!cfg.url || !cfg.url.startsWith('https://') || !cfg.anonKey || !cfg.syncId) {
           if (statusEl) {
             statusEl.textContent = 'Supabase URL, Anon Key, 나만의 동기화 키를 모두 입력해 주세요.';
@@ -4325,7 +4367,7 @@
           try { localTs = Number(localStorage.getItem(LOCAL_TS_KEY) || 0); } catch (e) {}
 
           if (!silent || cloudTs > localTs) {
-            state = rows[0].data;
+            state = normalizeBudgetData(rows[0].data);
             overlaySharedMeritz();
             saveState(true);
             render();
@@ -4351,6 +4393,7 @@
       }
 
       function openPrivacyModal() {
+        if (samplePreview) return showToast('내 기록으로 돌아가려면 샘플 탭을 닫아 주세요.');
         const hasPin = Boolean(getSavedPin());
         const cfg = getSupaConfig();
         const lastSaved = getLastSavedText();
@@ -4499,6 +4542,7 @@
       }
 
       function openClearConfirmModal() {
+        if (samplePreview) return;
         editTitle.textContent = '모든 데이터를 0원으로 초기화할까요?';
         editBody.innerHTML = `
           <p class="text-xs text-slate-600 leading-relaxed">이 기기의 기록을 비우고 가계부 자동연동을 끕니다. 계정에 저장된 메리츠 내역은 로그인 상태에서 다시 불러옵니다.</p>
@@ -4782,6 +4826,7 @@
       }
 
       function openMeritzSyncModal() {
+        if (samplePreview) return;
         editTitle.textContent = '메리츠증권 Open API 연동';
         editBody.innerHTML = `
           <div class="space-y-3">
@@ -4906,6 +4951,10 @@
 
       // Initial render
       render();
+      if (samplePreview) {
+        showToast('샘플 미리보기입니다. 이 탭에서 수정한 내용은 저장되지 않습니다.');
+        return;
+      }
       updateSyncBadge();
       if (getSavedPin()) {
         lockAppNow();
