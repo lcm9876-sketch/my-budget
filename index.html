@@ -2389,7 +2389,7 @@
       }
 
       const MANUAL_INVESTMENT_FIELDS = [
-        { id: 'stockPrincipal', name: '주식 투자원금', help: '주식 계좌에 누적 입금한 금액에서 출금한 금액을 뺀 금액입니다.' },
+        { id: 'stockPrincipal', name: '주식 투자원금', help: '증권계좌 순입금액이나 가계부 수입에서 지출을 뺀 추정 원금을 입력하세요.' },
         { id: 'isaBalance', name: 'ISA 계좌', help: '보유 상품 평가액과 예수금을 합한 원화 잔액을 입력하세요.', color: '#7C3AED' },
         { id: 'dbRetirementBalance', name: '퇴직연금(DB형)', help: '회사에서 확인한 금액 또는 직접 추정한 금액을 입력하세요.', color: '#BE185D' },
       ];
@@ -2416,6 +2416,8 @@
       }
 
       function renderManualInvestments() {
+        const estimate = state.goal.manualInvestments?.stockPrincipalEstimate;
+        const estimated = estimate?.basis === 'recorded_income_minus_expense' && Array.isArray(estimate.years) && estimate.years.length > 0;
         const includeDb = state.goal.manualInvestments?.includeDbInGoal === true;
         return `
           <section class="card p-5 space-y-3" aria-label="투자원금 및 직접 입력 자산">
@@ -2426,7 +2428,7 @@
             <dl class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               ${MANUAL_INVESTMENT_FIELDS.map(field => {
                 const amount = manualInvestmentAmount(field.id);
-                const caption = field.id === 'stockPrincipal' ? '순입금 기준'
+                const caption = field.id === 'stockPrincipal' ? (estimated ? '수입 − 지출 기준 · 추정' : '직접 입력')
                   : field.id === 'isaBalance' ? '목표 자산에 포함'
                   : includeDb ? '목표 자산에 포함' : '목표 자산에서 별도 표시';
                 return `<div class="min-w-0 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
@@ -2436,6 +2438,16 @@
                 </div>`;
               }).join('')}
             </dl>
+            ${estimated ? `<details class="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700">
+              <summary class="cursor-pointer font-semibold">추정 투자원금 계산 내역</summary>
+              <dl class="mt-2 divide-y divide-slate-100">
+                ${estimate.years.filter(row => Number.isInteger(row.year) && Number.isSafeInteger(row.estimatedPrincipalWon)).map(row => `
+                  <div class="flex flex-wrap justify-between gap-1 py-1.5">
+                    <dt>${row.year}년${row.noExpenseRecords ? ' · 지출 기록 없음' : ''}</dt>
+                    <dd class="num font-semibold">${fmtWon(row.estimatedPrincipalWon)}</dd>
+                  </div>`).join('')}
+              </dl>
+            </details>` : ''}
           </section>`;
       }
 
@@ -3928,7 +3940,13 @@
             }
             values[field.id] = value;
           }
-          state.goal.manualInvestments = { ...values, includeDbInGoal: form.elements.namedItem('includeDbInGoal').checked };
+          const before = state.goal.manualInvestments;
+          const estimate = values.stockPrincipal === before?.stockPrincipal ? before.stockPrincipalEstimate : undefined;
+          state.goal.manualInvestments = {
+            ...values,
+            includeDbInGoal: form.elements.namedItem('includeDbInGoal').checked,
+            ...(estimate ? { stockPrincipalEstimate: estimate } : {}),
+          };
           saveState();
           closeEditModal();
           render();
