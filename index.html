@@ -2030,12 +2030,23 @@
         const employmentCredit = employmentTaxCredit(assessed, gross, relief);
         const pensionBase = Math.min(9000000, Math.min(pension, 6000000) + irp);
         const pensionCredit = Math.floor(pensionBase * (gross <= 55000000 ? 15 : 12) / 100);
-        const determined = Math.max(0, assessed - relief - employmentCredit - pensionCredit - otherCredits);
+        const standardCredit = input.standardCredit ? 130000 : 0;
+        const determined = Math.max(0, assessed - relief - employmentCredit - pensionCredit - otherCredits - standardCredit);
         return { taxable, assessed, determined, refund: paid - determined, cardDeduction, relief, employmentCredit, pensionCredit };
       }
 
+      function hometownDonationScenario(input, spending, sme, extra) {
+        const gross = input.gross + extra;
+        const ledgerDeduction = computeTaxEstimates({ ...spending, annualSalary: gross }).cardDeduction;
+        const result = estimateTaxSettlement({ ...input, gross, paid: input.paid ?? 0 }, ledgerDeduction, sme);
+        if (!result) return null;
+        const credit = Math.min(result.determined, Math.floor(100000 * 100 / 110));
+        return { gross, before: result.determined, after: result.determined - credit,
+          savingWithLocalTax: Math.min(100000, Math.round(credit * 1.1)) };
+      }
+
       function renderTaxSettlement() {
-        const input = state.tax.settlement2026 || {};
+        const input = state.tax.settlement2026 ?? { gross: 36000000, reliefCategory: 'youth', standardCredit: true };
         const sme = state.tax.smeRelief;
         const reliefCategory = input.reliefCategory ?? (Object.hasOwn(SME_TAX_RELIEF, sme?.category) ? sme.category : '');
         const reliefPercent = input.reliefPercent ?? sme?.eligiblePercent ?? 100;
@@ -2043,9 +2054,12 @@
         const spending = auto ? budgetCardSpend(state.transactions, 2026, state.tax.cardAccounts).totals : state.tax;
         const ledgerDeduction = Number.isSafeInteger(input.gross)
           ? computeTaxEstimates({ ...spending, annualSalary: input.gross }).cardDeduction : 0;
-        const result = estimateTaxSettlement(input, ledgerDeduction, {
-          category: reliefCategory, eligiblePercent: reliefPercent,
-        });
+        const reliefSettings = { category: reliefCategory, eligiblePercent: reliefPercent };
+        const calculationInput = { ...input, applySme: Object.hasOwn(SME_TAX_RELIEF, reliefCategory) };
+        const result = estimateTaxSettlement(calculationInput, ledgerDeduction, reliefSettings);
+        const scenarios = [0, 5000000, 7000000]
+          .map(extra => hometownDonationScenario(calculationInput, spending, reliefSettings, extra))
+          .filter(Boolean);
         const amount = (name, label, required = false) => `
           <label class="block min-w-0 text-xs font-medium text-slate-700">${label}
             <input name="${name}" type="number" inputmode="numeric" min="${name === 'gross' ? 1 : 0}" max="1000000000000" step="1"
@@ -2055,11 +2069,11 @@
         return `
           <section class="card p-5 space-y-3">
             <h3 class="text-base font-extrabold text-slate-900">2026년 연말정산 예상 환급액</h3>
-            <p class="text-xs leading-relaxed text-slate-600">근로소득만 있는 경우의 소득세 추정입니다. 연간 총급여와 기납부 소득세를 입력하세요. 지방소득세는 별도입니다.</p>
+            <p class="text-xs leading-relaxed text-slate-600">근로소득만 있는 경우의 소득세 추정입니다. 총급여는 비과세 급여를 제외한 세전 금액입니다. 환급액까지 보려면 기납부 소득세를 입력하세요.</p>
             <form id="tax-settlement-form" class="space-y-3">
               <div class="grid grid-cols-2 gap-2">
                 ${amount('gross', '총급여 (원)', true)}
-                ${amount('paid', '기납부 소득세 (원)', true)}
+                ${amount('paid', '기납부 소득세 (원)')}
               </div>
               <p class="text-[11px] leading-relaxed text-slate-500">총급여는 비과세 급여를 뺀 금액이며, 기납부 소득세는 급여명세서의 소득세 합계입니다.</p>
               <details class="rounded-xl border border-slate-200 p-3" ${input.expanded ? 'open' : ''}>
@@ -2086,9 +2100,29 @@
                   </label>
                 </div>
                 <p class="mt-1 text-[11px] text-slate-500">올해 받은 급여 전부가 감면 대상이면 100%를 사용하세요.</p>
+                <label class="mt-2 flex items-center gap-2 text-xs text-slate-700">
+                  <input name="standardCredit" type="checkbox" ${input.standardCredit ? 'checked' : ''}>
+                  표준세액공제 13만 원 적용
+                </label>
+                <p class="mt-1 text-[11px] text-slate-500">특별소득·세액공제나 월세액 세액공제를 신청하는 경우 표준세액공제 선택을 해제하세요.</p>
               </details>
-              <button type="submit" class="w-full rounded-xl bg-slate-900 px-3 py-2.5 text-sm font-bold text-white">예상 환급액 계산</button>
+              <button type="submit" class="w-full rounded-xl bg-slate-900 px-3 py-2.5 text-sm font-bold text-white">예상 세액 계산</button>
             </form>
+            ${scenarios.length ? `
+              <div class="rounded-xl border border-slate-200 p-3">
+                <h4 class="text-sm font-bold text-slate-900">고향사랑기부금 10만 원 비교</h4>
+                <p class="mt-1 text-[11px] text-slate-600">입력한 총급여를 기준으로 500만 원·700만 원이 추가되는 경우입니다. 올해 고향사랑기부금이 아직 없다고 가정합니다.</p>
+                <div class="overflow-x-auto">
+                  <table class="mt-2 w-full text-right text-[11px] num">
+                    <thead><tr><th class="py-1 text-left" scope="col">총급여</th><th scope="col">기부 전 소득세</th><th scope="col">기부 후 소득세</th><th scope="col">절감액¹</th></tr></thead>
+                    <tbody class="divide-y divide-slate-100">${scenarios.map(row => `
+                      <tr><th scope="row" class="py-1.5 text-left">${fmtWon(row.gross)}</th><td>${fmtWon(row.before)}</td><td>${fmtWon(row.after)}</td><td>${fmtWon(row.savingWithLocalTax)}</td></tr>
+                    `).join('')}</tbody>
+                  </table>
+                </div>
+                <p class="mt-1 text-[11px] text-slate-600">¹ 지방소득세 포함 추정. 기부 전 소득세가 90,909원 이상이면 10만 원 전액 공제 구간입니다. 기납부 소득세를 비워도 비교할 수 있습니다.</p>
+              </div>
+            ` : ''}
             ${result ? `
               <div class="rounded-xl bg-blue-50 p-3" aria-live="polite">
                 <div class="text-xs font-semibold text-blue-800">${result.refund < 0 ? '예상 추가 납부액' : result.refund > 0 ? '예상 환급액' : '예상 정산 차액'}</div>
@@ -2452,8 +2486,13 @@
 
       const MANUAL_INVESTMENT_FIELDS = [
         { id: 'stockPrincipal', name: '주식 투자원금', help: '증권계좌 순입금액이나 가계부 수입에서 지출을 뺀 추정 원금을 입력하세요.' },
-        { id: 'isaBalance', name: 'ISA 계좌', help: '보유 상품 평가액과 예수금을 합한 원화 잔액을 입력하세요.', color: '#7C3AED' },
-        { id: 'dbRetirementBalance', name: '퇴직연금(DB형)', help: '회사에서 확인한 금액 또는 직접 추정한 금액을 입력하세요.', color: '#BE185D' },
+        { id: 'isaBalance', name: 'ISA 계좌 총액 (선택)', help: '직접 입력한 평가액과 예수금의 합계입니다. 평가·예수금 자동 합계가 준비되기 전까지 사용합니다.', color: '#7C3AED' },
+        { id: 'dbRetirementBalance', name: '퇴직연금 총액 (선택)', help: '회사에서 확인한 퇴직연금 총액 등 직접 관리하는 원화 잔액을 입력하세요.', color: '#BE185D' },
+      ];
+
+      const MANUAL_ACCOUNT_CASH = [
+        { id: 'isaCash', name: 'ISA 예수금', help: 'ISA 계좌의 원화 예수금만 입력하세요.' },
+        { id: 'retirementCash', name: '퇴직연금 예수금', help: '퇴직연금 계좌의 원화 예수금만 입력하세요.' },
       ];
 
       function manualInvestmentAmount(id) {
@@ -2469,10 +2508,12 @@
           return asset;
         });
         for (const field of MANUAL_INVESTMENT_FIELDS) {
-          const amount = manualInvestmentAmount(field.id);
-          if (!field.color || amount == null) continue;
-          if (field.id === 'dbRetirementBalance' && state.goal.manualInvestments?.includeDbInGoal !== true) continue;
-          assets.push({ id: field.id, name: field.name, amount, color: field.color });
+          if (!field.color) continue;
+          const isIsa = field.id === 'isaBalance';
+          if (!isIsa && state.goal.manualInvestments?.includeDbInGoal !== true) continue;
+          const balance = manualAccountBalance(isIsa ? 'isa' : 'retirement');
+          if (balance.amount == null) continue;
+          assets.push({ id: field.id, name: isIsa ? 'ISA 계좌' : '퇴직연금', amount: balance.amount, color: field.color });
         }
         return assets;
       }
@@ -2486,6 +2527,31 @@
       const manualQuotes = new Map();
       let manualQuotesNext = 0;
       let manualQuotesLoading = false;
+
+      function manualPositionPrice(row) {
+        const price = manualQuotes.get(row.code)?.price ?? row.current;
+        return Number.isFinite(price) && price > 0 ? price : null;
+      }
+
+      function manualAccountBalance(account) {
+        const isa = account === 'isa';
+        const cash = manualInvestmentAmount(isa ? 'isaCash' : 'retirementCash');
+        const manualTotal = manualInvestmentAmount(isa ? 'isaBalance' : 'dbRetirementBalance');
+        const positions = (state.goal.manualPositions || []).filter(row => row.account === account);
+        const values = positions.map(row => {
+          const price = manualPositionPrice(row);
+          return price == null || !Number.isFinite(row.qty) || row.qty <= 0 ? null : row.qty * price;
+        });
+        const unpriced = values.includes(null);
+        if (manualTotal != null && (!positions.length || unpriced || cash == null)) {
+          return { amount: manualTotal, cash, description: '직접 입력한 계좌 총액 적용' };
+        }
+        const priced = values.filter(value => value != null);
+        const positionValue = Math.round(priced.reduce((sum, value) => sum + value, 0));
+        const amount = priced.length || cash != null ? positionValue + (cash ?? 0) : null;
+        const description = unpriced ? '시세 미확인 종목 제외' : positions.length ? '보유 종목 평가액' : '';
+        return { amount, cash, description };
+      }
 
       async function refreshManualQuotes() {
         if (!canRefreshLiveMeritz() || !navigator.onLine || manualQuotesLoading || Date.now() < manualQuotesNext) return;
@@ -2530,11 +2596,11 @@
             <h4>ISA·퇴직연금 보유 종목</h4>
             <button type="button" data-manual-position="" class="rounded-xl border px-3 py-2 text-xs font-semibold">종목 추가</button>
           </div>
-          <p class="text-xs text-slate-600">로그인 상태에서 국내 6자리 종목 코드로 현재가를 약 1분마다 자동 조회합니다. 목표 자산에는 별도로 입력한 계좌 잔액이 반영됩니다.</p>
+          <p class="text-xs text-slate-600">로그인 상태에서 국내 6자리 종목의 현재가를 자동 조회합니다. 조회된 평가액과 입력한 예수금은 합산됩니다. 퇴직연금은 목표 포함을 선택하면 반영됩니다.</p>
           ${positions.map(row => {
             const quote = manualQuotes.get(row.code);
-            const current = quote?.price ?? row.current;
-            const totals = typeof current === 'number' ? manualPositionStats({ ...row, current }) : null;
+            const current = manualPositionPrice(row);
+            const totals = current != null ? manualPositionStats({ ...row, current }) : null;
             return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 text-xs">
               <div><strong>${displayText(row.name || quote?.name || row.code)}</strong> ${row.code ? '· ' + displayText(row.code) : ''}<div>${row.account === 'isa' ? 'ISA' : '퇴직연금'} · ${row.qty}주 · 평균 ${fmtWon(row.average)} · 현재 ${totals ? fmtWon(current) : '시세 조회 대기'}${quote ? ' · ' + displayText(displayMeritzSyncTime(quote.checkedAt)) : totals ? ' · 이전 기록' : ''}</div></div>
               <div class="num">${totals ? `평가 ${fmtWon(totals.value)} · ${fmtSignedWon(totals.profit)} (${totals.rate.toFixed(2)}%)` : '수익률 계산 대기'}</div>
@@ -2556,14 +2622,17 @@
             </div>
             <dl class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               ${MANUAL_INVESTMENT_FIELDS.map(field => {
-                const amount = manualInvestmentAmount(field.id);
-                const caption = field.id === 'stockPrincipal' ? (estimated ? '수입 − 지출 기준 · 추정' : '직접 입력')
-                  : field.id === 'isaBalance' ? '목표 자산에 포함'
-                  : includeDb ? '목표 자산에 포함' : '목표 자산에서 별도 표시';
+                const isPrincipal = field.id === 'stockPrincipal';
+                const isIsa = field.id === 'isaBalance';
+                const balance = isPrincipal ? null : manualAccountBalance(isIsa ? 'isa' : 'retirement');
+                const amount = balance ? balance.amount : manualInvestmentAmount(field.id);
+                const caption = isPrincipal ? (estimated ? '수입 − 지출 기준 · 추정' : '직접 입력')
+                  : isIsa || includeDb ? '목표 자산에 포함' : '목표 자산에서 별도 표시';
                 return `<div class="min-w-0 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
-                  <dt class="text-xs font-semibold text-slate-700">${field.name}</dt>
-                  <dd class="mt-1 break-words text-base font-extrabold num text-slate-900">${amount == null ? '미입력' : fmtWon(amount)}</dd>
+                  <dt class="text-xs font-semibold text-slate-700">${isPrincipal ? field.name : isIsa ? 'ISA 계좌' : '퇴직연금'}</dt>
+                  <dd class="mt-1 break-words text-base font-extrabold num text-slate-900">${amount == null ? '확인 대기' : fmtWon(amount)}</dd>
                   <dd class="mt-1 text-[11px] text-slate-500">${caption}</dd>
+                  ${balance ? `<dd class="mt-1 text-[11px] text-slate-500">예수금 ${balance.cash == null ? '미입력' : fmtWon(balance.cash)}${balance.description ? ' · ' + balance.description : ''}</dd>` : ''}
                 </div>`;
               }).join('')}
             </dl>
@@ -3732,12 +3801,13 @@
             pension: numberField('pension'),
             irp: numberField('irp'),
             cardDeduction: numberField('cardDeduction'),
+            standardCredit: values.has('standardCredit'),
             reliefCategory: values.get('reliefCategory'),
             reliefPercent: numberField('reliefPercent'),
             expanded: form.querySelector('details').open,
           };
           input.applySme = Object.hasOwn(SME_TAX_RELIEF, input.reliefCategory);
-          if (!estimateTaxSettlement(input, 0, { category: input.reliefCategory, eligiblePercent: input.reliefPercent })) return;
+          if (!estimateTaxSettlement({ ...input, paid: input.paid ?? 0 }, 0, { category: input.reliefCategory, eligiblePercent: input.reliefPercent })) return;
           state.tax.settlement2026 = input;
           saveState();
           render();
@@ -4096,7 +4166,7 @@
         editTitle.textContent = '투자원금과 별도 계좌 입력';
         editBody.innerHTML = `
           <form id="manual-investments-form" class="space-y-3">
-            ${MANUAL_INVESTMENT_FIELDS.map(field => `
+            ${[...MANUAL_INVESTMENT_FIELDS, ...MANUAL_ACCOUNT_CASH].map(field => `
               <div>
                 <label for="manual-${field.id}" class="block text-xs font-semibold text-slate-700 mb-1">${field.name} (원)</label>
                 <input type="number" id="manual-${field.id}" name="${field.id}" ${field.id === 'stockPrincipal' ? '' : 'min="0"'} step="1" aria-describedby="help-${field.id}" placeholder="미입력" value="${manualInvestmentAmount(field.id) ?? ''}" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
@@ -4104,9 +4174,9 @@
               </div>`).join('')}
             <label class="flex items-center gap-2 text-xs text-slate-700">
               <input type="checkbox" name="includeDbInGoal" ${state.goal.manualInvestments?.includeDbInGoal === true ? 'checked' : ''}>
-              퇴직연금(DB형)을 1억 목표 자산에 포함
+              퇴직연금을 1억 목표 자산에 포함
             </label>
-            <p class="text-[11px] text-slate-500">ISA 잔액은 목표 자산에 포함됩니다. 이미 보유 자산에 들어 있는 금액은 중복 입력하지 마세요.</p>
+            <p class="text-[11px] text-slate-500">보유 종목의 시세와 예수금이 입력되면 두 금액을 합산합니다. 예수금이 없으면 0원을 입력하세요. 직접 입력한 계좌 총액에는 예수금이 포함됩니다.</p>
             <p id="manual-investments-error" class="text-xs text-rose-700" aria-live="polite"></p>
             <div class="flex justify-end gap-2">
               <button type="button" id="cancel-edit-btn" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100">취소</button>
@@ -4120,7 +4190,7 @@
           event.preventDefault();
           const form = event.currentTarget;
           const values = {};
-          for (const field of MANUAL_INVESTMENT_FIELDS) {
+          for (const field of [...MANUAL_INVESTMENT_FIELDS, ...MANUAL_ACCOUNT_CASH]) {
             const input = form.elements.namedItem(field.id);
             const value = input.value === '' ? null : input.valueAsNumber;
             if (value !== null && (!Number.isSafeInteger(value) || (field.id !== 'stockPrincipal' && value < 0))) {
