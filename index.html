@@ -2116,6 +2116,7 @@
         const year = state.tax.foreignStockTaxYear ?? currentYear;
         const netGain = state.tax.foreignStockTaxByYear?.[year];
         const result = estimateForeignStockTax(netGain);
+        const periodGain = state.tax.meritzPeriodGains?.[year];
         return `
           <section id="foreign-stock-tax" class="card p-5 space-y-3 scroll-mt-40" aria-label="해외주식 양도소득세">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2131,13 +2132,20 @@
                         `<option value="${option}" ${option === year ? 'selected' : ''}>${option}년</option>`).join('')}
                     </select>
                   </label>
-                  <label class="block text-xs font-semibold text-slate-700">연간 해외주식 양도소득금액 (기본공제 전, 원)
-                    <input name="netGain" type="number" inputmode="numeric" min="-1000000000000" max="1000000000000" step="1" required value="${result ? netGain : ''}" class="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
+                  <label class="block text-xs font-semibold text-slate-700">메리츠 해외주식 양도세 조회값 (기본공제 전, 원)
+                    <input name="netGain" type="number" inputmode="numeric" min="-1000000000000" max="1000000000000" step="1" value="${result ? netGain : ''}" class="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
                   </label>
                 </div>
-                <p class="text-xs leading-relaxed text-slate-600">모든 증권사의 해외주식 양도소득금액을 합산해 입력하세요. 손실은 음수로 반영합니다. 증권사 양도소득세 조회의 기본공제 전 금액을 사용하세요.</p>
+                <label class="block text-xs font-semibold text-slate-700">메리츠 기간별 실현손익 (참고, 원)
+                  <input name="periodGain" type="number" step="1" value="${Number.isSafeInteger(periodGain) ? periodGain : ''}" class="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
+                </label>
+                <p class="text-xs leading-relaxed text-slate-600">기간별 실현손익은 비교용입니다. 다른 증권사 거래가 있다면 해외주식 양도소득금액을 합산해 양도세 조회값 칸에 입력하세요. 손실은 음수로 반영합니다. 증권사 양도소득세 조회의 기본공제 전 금액을 사용하세요.</p>
                 <button type="submit" class="rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-800">예상 세액 계산·저장</button>
               </form>` : ''}
+            <dl class="grid grid-cols-2 gap-3 text-xs">
+              <div><dt>메리츠 기간별 실현손익</dt><dd class="font-bold num">${Number.isSafeInteger(periodGain) ? fmtWon(periodGain) : '미입력'}</dd></div>
+              <div><dt>해외주식 양도소득금액</dt><dd class="font-bold num">${result ? fmtWon(netGain) : '미입력'}</dd></div>
+            </dl>
             <div class="rounded-xl border border-blue-100 bg-blue-50 p-3.5" aria-live="polite">
               <div class="text-xs font-semibold text-blue-900">${year}년 귀속 예상 납부액 (지방소득세 포함)</div>
               <output class="mt-1 block text-2xl font-extrabold num text-slate-900">${result ? fmtWon(result.totalTax) : '미계산'}</output>
@@ -2469,6 +2477,31 @@
         return assets;
       }
 
+      function manualPositionStats({ qty, average, current }) {
+        const cost = qty * average;
+        const value = qty * current;
+        return { cost, value, profit: value - cost, rate: (current - average) / average * 100 };
+      }
+
+      function renderManualPositions() {
+        const positions = state.goal.manualPositions || [];
+        return `<div class="space-y-2 border-t border-slate-100 pt-3">
+          <div class="flex items-center justify-between gap-2">
+            <h4>ISA·퇴직연금 보유 종목</h4>
+            <button type="button" data-manual-position="" class="rounded-xl border px-3 py-2 text-xs font-semibold">종목 추가</button>
+          </div>
+          <p class="text-xs text-slate-600">원화 단가 기준입니다. 현재가를 수정하면 수익률이 다시 계산됩니다. 목표 자산에는 별도로 입력한 계좌 잔액이 반영됩니다.</p>
+          ${positions.map(row => {
+            const totals = manualPositionStats(row);
+            return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 text-xs">
+              <div><strong>${displayText(row.name)}</strong> ${row.code ? '· ' + displayText(row.code) : ''}<div>${row.account === 'isa' ? 'ISA' : '퇴직연금'} · ${row.qty}주 · 평균 ${fmtWon(row.average)} · 현재 ${fmtWon(row.current)}</div></div>
+              <div class="num">평가 ${fmtWon(totals.value)} · ${fmtSignedWon(totals.profit)} (${totals.rate.toFixed(2)}%)</div>
+              <button type="button" data-manual-position="${displayText(row.id)}" class="px-2 py-1 font-semibold text-blue-800">수정</button>
+            </div>`;
+          }).join('')}
+        </div>`;
+      }
+
       function renderManualInvestments() {
         const estimate = state.goal.manualInvestments?.stockPrincipalEstimate;
         const estimated = estimate?.basis === 'recorded_income_minus_expense' && Array.isArray(estimate.years) && estimate.years.length > 0;
@@ -2492,6 +2525,7 @@
                 </div>`;
               }).join('')}
             </dl>
+            ${renderManualPositions()}
             ${estimated ? `<details class="rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700">
               <summary class="cursor-pointer font-semibold">추정 투자원금 계산 내역</summary>
               <dl class="mt-2 divide-y divide-slate-100">
@@ -3630,10 +3664,14 @@
         });
         container.querySelector('#foreign-stock-tax-form')?.addEventListener('submit', event => {
           event.preventDefault();
-          const netGain = event.currentTarget.elements.namedItem('netGain').valueAsNumber;
-          if (estimateForeignStockTax(netGain) === null) return;
+          const fields = event.currentTarget.elements;
+          const netGain = fields.namedItem('netGain').value === '' ? null : fields.namedItem('netGain').valueAsNumber;
+          const periodGain = fields.namedItem('periodGain').value === '' ? null : fields.namedItem('periodGain').valueAsNumber;
+          if ((netGain !== null && estimateForeignStockTax(netGain) === null)
+              || (periodGain !== null && !Number.isSafeInteger(periodGain))) return;
           const year = state.tax.foreignStockTaxYear ?? Number(seoulTime().slice(0, 4));
           state.tax.foreignStockTaxByYear = { ...state.tax.foreignStockTaxByYear, [year]: netGain };
+          state.tax.meritzPeriodGains = { ...state.tax.meritzPeriodGains, [year]: periodGain };
           saveState();
           render();
           showToast('해외주식 양도소득세 예상액을 저장했습니다.');
@@ -3798,6 +3836,7 @@
           calculator.scrollIntoView({ block: 'start' });
           calculator.querySelector('input[name="netGain"]').focus({ preventScroll: true });
         }
+        else if (target.hasAttribute('data-manual-position')) openManualPosition(target.dataset.manualPosition);
         else if (target.dataset.action === 'edit-manual-investments') openManualInvestmentsModal();
         else if (target.dataset.action === 'edit-assets') {
           openAssetsModal();
@@ -3980,6 +4019,34 @@
             render();
             showToast('변동비 예산이 수정되었습니다.');
           }
+        });
+      }
+
+      function openManualPosition(id) {
+        const positions = state.goal.manualPositions || [];
+        const row = positions.find(position => position.id === id);
+        editTitle.textContent = row ? '보유 종목 수정' : '보유 종목 추가';
+        editBody.innerHTML = `<form id="manual-position-form" class="space-y-3">
+          <label class="block text-xs">계좌 <select name="account" class="block w-full rounded-lg border p-2"><option value="isa">ISA</option><option value="retirement" ${row?.account === 'retirement' ? 'selected' : ''}>퇴직연금</option></select></label>
+          ${[['name','종목명'],['code','종목 코드 (선택)'],['qty','수량'],['average','평균단가 (원)'],['current','현재가 (원)']].map(([key,label], i) => `
+            <label class="block text-xs">${label}<input name="${key}" ${i > 1 ? `type="number" step="any" min="${key === 'current' ? 0 : 0.000001}"` : 'type="text" maxlength="80"'} ${key === 'code' ? '' : 'required'} value="${displayText(String(row?.[key] ?? ''))}" class="mt-1 block w-full rounded-lg border p-2"></label>`).join('')}
+          <p class="text-xs text-slate-600">퇴직연금은 보유 내역을 알고 있는 종목만 참고용으로 입력하세요.</p>
+          <div class="flex flex-wrap justify-end gap-2">${row ? '<button type="button" id="remove-manual-position" class="px-3 py-2 text-xs text-rose-700">종목 삭제</button>' : ''}<button type="button" id="cancel-edit-btn" class="px-3 py-2 text-xs">취소</button><button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-xs text-white">저장</button></div>
+        </form>`;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+        const save = next => { state.goal.manualPositions = next; saveState(); closeEditModal(); render(); };
+        document.getElementById('remove-manual-position')?.addEventListener('click', () => {
+          if (window.confirm('이 보유 종목 기록을 삭제할까요?')) save(positions.filter(position => position.id !== id));
+        });
+        document.getElementById('manual-position-form').addEventListener('submit', event => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          const next = { id: row?.id || crypto.randomUUID(), account: fields.get('account'), name: fields.get('name').trim(), code: fields.get('code').trim(), qty: Number(fields.get('qty')), average: Number(fields.get('average')), current: Number(fields.get('current')) };
+          const totals = manualPositionStats(next);
+          if (!next.name || next.qty <= 0 || next.average <= 0 || next.current < 0 || !Object.values(totals).every(Number.isFinite)) return showToast('종목명과 수량·단가를 확인해 주세요.');
+          save(row ? positions.map(position => position.id === id ? next : position) : [...positions, next]);
         });
       }
 
