@@ -2483,6 +2483,46 @@
         return { cost, value, profit: value - cost, rate: (current - average) / average * 100 };
       }
 
+      const manualQuotes = new Map();
+      let manualQuotesNext = 0;
+      let manualQuotesLoading = false;
+
+      async function refreshManualQuotes() {
+        if (!canRefreshLiveMeritz() || !navigator.onLine || manualQuotesLoading || Date.now() < manualQuotesNext) return;
+        const codes = [...new Set((state.goal.manualPositions || []).map(row => row.code).filter(code => /^\d{6}$/.test(code)))];
+        if (!codes.length) return;
+        manualQuotesNext = Date.now() + 60000;
+        manualQuotesLoading = true;
+        const generation = meritzRefreshGeneration;
+        let received = false;
+        try {
+          const cfg = getSupaConfig();
+          const token = await getBudgetAccessToken(cfg);
+          if (!token || generation !== meritzRefreshGeneration) return;
+          for (let i = 0; i < codes.length; i += 12) {
+            const response = await fetch(DEFAULT_MERITZ_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', apikey: cfg.anonKey, Authorization: 'Bearer ' + token },
+              body: JSON.stringify({ mode: 'manual-quotes', codes: codes.slice(i, i + 12) }),
+              redirect: 'error', signal: AbortSignal.timeout(35000),
+            });
+            if (!response.ok) continue;
+            const { quotes } = await response.json();
+            if (generation !== meritzRefreshGeneration) return;
+            for (const quote of quotes || []) {
+              if (!codes.includes(quote.code) || !Number.isFinite(quote.price) || quote.price <= 0) continue;
+              manualQuotes.set(quote.code, quote);
+              received = true;
+            }
+          }
+        } catch {
+          // Keep the most recent successful quote until the next attempt.
+        } finally {
+          manualQuotesLoading = false;
+          if (received && generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+        }
+      }
+
       function renderManualPositions() {
         const positions = state.goal.manualPositions || [];
         return `<div class="space-y-2 border-t border-slate-100 pt-3">
@@ -2490,12 +2530,14 @@
             <h4>ISA·퇴직연금 보유 종목</h4>
             <button type="button" data-manual-position="" class="rounded-xl border px-3 py-2 text-xs font-semibold">종목 추가</button>
           </div>
-          <p class="text-xs text-slate-600">원화 단가 기준입니다. 현재가를 수정하면 수익률이 다시 계산됩니다. 목표 자산에는 별도로 입력한 계좌 잔액이 반영됩니다.</p>
+          <p class="text-xs text-slate-600">로그인 상태에서 국내 6자리 종목 코드로 현재가를 약 1분마다 자동 조회합니다. 목표 자산에는 별도로 입력한 계좌 잔액이 반영됩니다.</p>
           ${positions.map(row => {
-            const totals = manualPositionStats(row);
+            const quote = manualQuotes.get(row.code);
+            const current = quote?.price ?? row.current;
+            const totals = typeof current === 'number' ? manualPositionStats({ ...row, current }) : null;
             return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 text-xs">
-              <div><strong>${displayText(row.name)}</strong> ${row.code ? '· ' + displayText(row.code) : ''}<div>${row.account === 'isa' ? 'ISA' : '퇴직연금'} · ${row.qty}주 · 평균 ${fmtWon(row.average)} · 현재 ${fmtWon(row.current)}</div></div>
-              <div class="num">평가 ${fmtWon(totals.value)} · ${fmtSignedWon(totals.profit)} (${totals.rate.toFixed(2)}%)</div>
+              <div><strong>${displayText(row.name || quote?.name || row.code)}</strong> ${row.code ? '· ' + displayText(row.code) : ''}<div>${row.account === 'isa' ? 'ISA' : '퇴직연금'} · ${row.qty}주 · 평균 ${fmtWon(row.average)} · 현재 ${totals ? fmtWon(current) : '시세 조회 대기'}${quote ? ' · ' + displayText(displayMeritzSyncTime(quote.checkedAt)) : totals ? ' · 이전 기록' : ''}</div></div>
+              <div class="num">${totals ? `평가 ${fmtWon(totals.value)} · ${fmtSignedWon(totals.profit)} (${totals.rate.toFixed(2)}%)` : '수익률 계산 대기'}</div>
               <button type="button" data-manual-position="${displayText(row.id)}" class="px-2 py-1 font-semibold text-blue-800">수정</button>
             </div>`;
           }).join('')}
@@ -4028,8 +4070,8 @@
         editTitle.textContent = row ? '보유 종목 수정' : '보유 종목 추가';
         editBody.innerHTML = `<form id="manual-position-form" class="space-y-3">
           <label class="block text-xs">계좌 <select name="account" class="block w-full rounded-lg border p-2"><option value="isa">ISA</option><option value="retirement" ${row?.account === 'retirement' ? 'selected' : ''}>퇴직연금</option></select></label>
-          ${[['name','종목명'],['code','종목 코드 (선택)'],['qty','수량'],['average','평균단가 (원)'],['current','현재가 (원)']].map(([key,label], i) => `
-            <label class="block text-xs">${label}<input name="${key}" ${i > 1 ? `type="number" step="any" min="${key === 'current' ? 0 : 0.000001}"` : 'type="text" maxlength="80"'} ${key === 'code' ? '' : 'required'} value="${displayText(String(row?.[key] ?? ''))}" class="mt-1 block w-full rounded-lg border p-2"></label>`).join('')}
+          ${[['code','국내 종목 코드 (6자리)'],['name','종목명 (선택)'],['qty','수량'],['average','평균단가 (원)']].map(([key,label], i) => `
+            <label class="block text-xs">${label}<input name="${key}" ${i > 1 ? `type="number" step="any" min="${key === 'current' ? 0 : 0.000001}"` : 'type="text" maxlength="80"'} ${key === 'name' ? '' : 'required'} ${key === 'code' ? 'pattern="[0-9]{6}" inputmode="numeric"' : ''} value="${displayText(String(row?.[key] ?? ''))}" class="mt-1 block w-full rounded-lg border p-2"></label>`).join('')}
           <p class="text-xs text-slate-600">퇴직연금은 보유 내역을 알고 있는 종목만 참고용으로 입력하세요.</p>
           <div class="flex flex-wrap justify-end gap-2">${row ? '<button type="button" id="remove-manual-position" class="px-3 py-2 text-xs text-rose-700">종목 삭제</button>' : ''}<button type="button" id="cancel-edit-btn" class="px-3 py-2 text-xs">취소</button><button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-xs text-white">저장</button></div>
         </form>`;
@@ -4043,10 +4085,10 @@
         document.getElementById('manual-position-form').addEventListener('submit', event => {
           event.preventDefault();
           const fields = new FormData(event.currentTarget);
-          const next = { id: row?.id || crypto.randomUUID(), account: fields.get('account'), name: fields.get('name').trim(), code: fields.get('code').trim(), qty: Number(fields.get('qty')), average: Number(fields.get('average')), current: Number(fields.get('current')) };
-          const totals = manualPositionStats(next);
-          if (!next.name || next.qty <= 0 || next.average <= 0 || next.current < 0 || !Object.values(totals).every(Number.isFinite)) return showToast('종목명과 수량·단가를 확인해 주세요.');
+          const next = { id: row?.id || crypto.randomUUID(), account: fields.get('account'), name: fields.get('name').trim(), code: fields.get('code').trim(), qty: Number(fields.get('qty')), average: Number(fields.get('average')), current: row?.code === fields.get('code').trim() ? row?.current ?? null : null };
+          if (!/^\d{6}$/.test(next.code) || next.qty <= 0 || next.average <= 0 || !Number.isFinite(next.qty * next.average)) return showToast('종목명과 수량·단가를 확인해 주세요.');
           save(row ? positions.map(position => position.id === id ? next : position) : [...positions, next]);
+          if (!samplePreview) { manualQuotesNext = 0; void refreshManualQuotes(); }
         });
       }
 
@@ -5532,10 +5574,13 @@
         if (!event.target.closest('[data-tab="stocks"], [data-tab="goal"]')) return;
         void refreshSharedMeritz();
         void refreshLiveMeritz();
+        void refreshManualQuotes();
         void refreshLiveMeritzReport();
       });
       void refreshLiveMeritz();
       void refreshLiveMeritzReport();
+      void refreshManualQuotes();
+      setInterval(refreshManualQuotes, 5000);
       setInterval(refreshLiveMeritz, 5000);
       setInterval(refreshLiveMeritzReport, 15000);
       setInterval(() => {
