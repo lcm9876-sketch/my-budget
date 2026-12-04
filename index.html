@@ -984,13 +984,15 @@
         state.stockTrades = [...(state.stockTrades || []).filter(trade => !isMeritzTrade(trade)), ...importedTrades];
         state.transactions = [...(state.transactions || []).filter(entry => !isMeritzCashRecord(entry)), ...Object.values(transactions)];
         state.meritzUsProfitPeriods = periods;
-        if (Array.isArray(account.holdings)) {
-          state.holdings = holdingsWithMeritz(account.holdings);
-          syncStockAssetFromHoldings();
+        if (meritzTimestamp(account.syncedAt) >= meritzTimestamp(state.meritzSyncedAt)) {
+          if (Array.isArray(account.holdings)) {
+            state.holdings = holdingsWithMeritz(account.holdings);
+            syncStockAssetFromHoldings();
+          }
+          rememberMeritzCash(account);
+          if (Array.isArray(account.warnings)) state.meritzSyncWarnings = account.warnings;
+          if (typeof account.syncedAt === 'string') state.meritzSyncedAt = account.syncedAt;
         }
-        rememberMeritzCash(account);
-        if (Array.isArray(account.warnings)) state.meritzSyncWarnings = account.warnings;
-        if (typeof account.syncedAt === 'string') state.meritzSyncedAt = account.syncedAt;
         state.meritzCloudSavedAt = savedAt;
       }
 
@@ -2439,6 +2441,10 @@
               <span class="goal-percent text-sm font-extrabold num">${progressPct.toFixed(1)}%</span>
             </div>
 
+            ${account.linked ? `<div class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-blue-200">
+              <span>내 주식 반영액 <strong class="num text-white">${fmtWon(account.total)}</strong></span>
+              <span>${meritzAccountTime()}</span>
+            </div>` : '<p class="mt-3 text-xs text-blue-200">메리츠 계좌에 연동하면 주식 잔고가 반영됩니다.</p>'}
             <div class="goal-progress mt-4" role="progressbar" aria-label="목표 자산 달성률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(100, progressPct).toFixed(1)}" aria-valuetext="${progressPct.toFixed(1)}%">
               <div class="h-full bg-emerald-400 rounded-full transition-all duration-300" style="width:${Math.min(100, progressPct)}%"></div>
             </div>
@@ -2710,12 +2716,10 @@
       }
 
       function stockAccount() {
-        const holdings = holdingsWithMeritz(meritzLiveAccount?.holdings);
+        const holdings = holdingsWithMeritz();
         const linked = Boolean(meritzLiveAccount || state.meritzSyncedAt || holdings.some(isMeritzHolding));
-        const cash = { ...meritzCashFields(state.meritzCash), ...meritzLiveAccount?.cash };
-        const legacyDeposit = cash.cashWon == null
-          ? meritzLiveAccount?.deposit ?? (state.meritzSyncedAt ? state.meritzDeposit : null)
-          : null;
+        const cash = meritzCashFields(state.meritzCash);
+        const legacyDeposit = cash.cashWon == null && state.meritzSyncedAt ? state.meritzDeposit : null;
         const evaluation = holdings.reduce((sum, holding) => sum + holdingValue(holding), 0);
         const cost = holdings.reduce((sum, holding) => sum + holdingCost(holding), 0);
         const foreignValue = (cash.foreignCash || []).reduce((sum, balance) => sum + balance.valueWon, 0);
@@ -2726,8 +2730,13 @@
         };
       }
 
+      function meritzTimestamp(value) {
+        const timestamp = Date.parse(value);
+        return Number.isFinite(timestamp) ? timestamp : 0;
+      }
+
       function meritzAccountTime() {
-        if (meritzLiveAccount) return `자동 조회 · ${displayText(displayMeritzSyncTime(meritzLiveAccount.sourceAt))}`;
+        if (meritzLiveAccount && meritzLiveAccount.sourceAt === state.meritzSyncedAt) return `자동 조회 · ${displayText(displayMeritzSyncTime(state.meritzSyncedAt))}`;
         if (state.meritzSyncedAt) return `동기화 · ${displayText(displayMeritzSyncTime(state.meritzSyncedAt))}`;
         return '메리츠 동기화 대기';
       }
@@ -2766,7 +2775,7 @@
             headers: { 'Content-Type': 'application/json', apikey: cfg.anonKey, Authorization: 'Bearer ' + token },
             body: JSON.stringify({ mode: 'account' }),
             redirect: 'error',
-            signal: AbortSignal.timeout(35000),
+            signal: AbortSignal.timeout(45000),
           });
           if (generation !== meritzRefreshGeneration) return;
           if (response.status === 401 || response.status === 403) {
@@ -2778,15 +2787,20 @@
           if (generation !== meritzRefreshGeneration) return;
           if (snapshot?.mode !== 'account' || !snapshot.ok || !Array.isArray(snapshot.holdings)
             || !Number.isFinite(Date.parse(snapshot.sourceAt))) throw new Error('Invalid Meritz account response');
+          if (meritzTimestamp(snapshot.sourceAt) < meritzTimestamp(state.meritzSyncedAt)) return;
           const cash = meritzCashFields(snapshot);
-          meritzLiveAccount = {
-            ...snapshot,
-            deposit: snapshot.deposit ?? meritzLiveAccount?.deposit,
-            cash: { ...meritzLiveAccount?.cash, ...cash },
-          };
-          meritzLiveStatus = cash.cashWon == null || cash.foreignCash == null
-            ? '일부 예수금을 조회하지 못했습니다. 확인된 금액과 이전 조회값을 표시합니다.'
-            : '';
+          state.holdings = holdingsWithMeritz(snapshot.holdings);
+          rememberMeritzCash(snapshot);
+          state.meritzSyncedAt = snapshot.sourceAt;
+          syncStockAssetFromHoldings();
+          cacheMeritzLocally();
+          meritzLiveAccount = { sourceAt: snapshot.sourceAt };
+          const notices = [];
+          if (cash.cashWon == null || cash.foreignCash == null) {
+            notices.push('일부 예수금을 조회하지 못했습니다. 확인된 금액과 이전 조회값을 표시합니다.');
+          }
+          if (snapshot.cloudSaved === false) notices.push('이번 조회값은 이 기기에 저장됐습니다. 계정 저장은 다음 조회 때 다시 시도합니다.');
+          meritzLiveStatus = notices.join(' ');
         } catch {
           if (generation === meritzRefreshGeneration) meritzLiveStatus = '자동 조회에 실패했습니다. 잠시 뒤 다시 시도합니다.';
         } finally {
@@ -4627,7 +4641,15 @@
           try { localTs = Number(localStorage.getItem(LOCAL_TS_KEY) || 0); } catch (e) {}
 
           if (!silent || cloudTs > localTs) {
+            const localAccount = state;
             state = normalizeBudgetData(rows[0].data);
+            if (meritzTimestamp(localAccount.meritzSyncedAt) > meritzTimestamp(state.meritzSyncedAt)) {
+              state.holdings = holdingsWithMeritz(localAccount.holdings.filter(isMeritzHolding));
+              state.meritzSyncedAt = localAccount.meritzSyncedAt;
+              state.meritzDeposit = localAccount.meritzDeposit;
+              state.meritzCash = { ...state.meritzCash, ...localAccount.meritzCash };
+              syncStockAssetFromHoldings();
+            }
             overlaySharedMeritz();
             saveState(true);
             render();
@@ -5152,15 +5174,17 @@
             if (!data || data.ok === false || data.error || !Array.isArray(data.holdings)) {
               throw new Error('Invalid Meritz response');
             }
-            state.meritzCash = { ...state.meritzCash, ...meritzLiveAccount?.cash };
-            rememberMeritzCash(data);
+            const receivedAt = data.sourceAt || new Date().toISOString();
+            if (meritzTimestamp(receivedAt) >= meritzTimestamp(state.meritzSyncedAt)) {
+              rememberMeritzCash(data);
+              state.meritzSyncedAt = receivedAt;
+              state.holdings = holdingsWithMeritz(data.holdings);
+              syncStockAssetFromHoldings();
+            }
             meritzLiveAccount = null;
             meritzLiveStatus = '';
             meritzNextRefresh = Date.now() + MERITZ_ACCOUNT_REFRESH_MS;
             meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
-            state.holdings = holdingsWithMeritz(data.holdings);
-            syncStockAssetFromHoldings();
-            state.meritzSyncedAt = data.sourceAt || new Date().toISOString();
             if (Array.isArray(data.transactions) && data.transactions.length) {
               const existingIds = new Set(state.transactions.map(t => t.id));
               data.transactions.forEach(t => { if (!existingIds.has(t.id)) state.transactions.push(t); });
