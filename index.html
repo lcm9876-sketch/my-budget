@@ -5500,9 +5500,19 @@
               return budgetCloudStatus('error', '불러온 백업에 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
             }
             state = incoming;
-            if (known.remoteAt) {
-              for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
-                if (localAccount[field] !== undefined) state[field] = localAccount[field];
+            // Backups carry another device's view preferences. Keep this device's selection.
+            for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
+              if (localAccount[field] !== undefined) state[field] = localAccount[field];
+            }
+            if (!known.remoteAt && !budgetRecordCount(localAccount) && state.activeTab === 'month') {
+              const selectedMonth = String(state.selectedYear) + '-' + String(state.selectedMonth).padStart(2, '0');
+              const latestMonth = state.transactions.reduce((latest, entry) => {
+                const month = entry?.date?.slice(0, 7);
+                return month && !isMeritzCashRecord(entry) && month <= selectedMonth && month > latest ? month : latest;
+              }, '');
+              if (latestMonth && latestMonth !== selectedMonth) {
+                [state.selectedYear, state.selectedMonth] = latestMonth.split('-').map(Number);
+                state.selectedDay = null;
               }
             }
             if (meritzTimestamp(localAccount.meritzSyncedAt) > meritzTimestamp(state.meritzSyncedAt)) {
