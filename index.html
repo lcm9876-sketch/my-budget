@@ -719,6 +719,10 @@
       let meritzLiveInFlight = false;
       let meritzManualInFlight = false;
       let meritzRefreshGeneration = 0;
+      let namuhBalance = null;
+      let namuhNextRefresh = 0;
+      let namuhLoading = false;
+      let namuhStatus = '';
       const MERITZ_ARCHIVE_KEY = 'budget_meritz_archived_v1:';
       const MERITZ_EXCHANGE_ARCHIVE_ID = '__budget_meritz_fx_v1';
       const GOAL_SAVINGS_ID = '__budget_goal_savings_v1';
@@ -741,6 +745,10 @@
               sharedMeritzCheckedAt = 0;
               meritzRefreshGeneration++;
               meritzLiveAccount = null;
+              namuhBalance = null;
+              namuhNextRefresh = 0;
+              namuhStatus = '';
+              if (state.activeTab === 'stocks') setTimeout(render, 0);
               meritzLiveStatus = '로그인하면 자동 조회됩니다.';
               meritzReportNextRefresh = 0;
               meritzReportStatus = '';
@@ -3183,6 +3191,68 @@
         }
       }
 
+      async function refreshNamuh(force = false) {
+        if (samplePreview || state.activeTab !== 'stocks' || !canRefreshLiveMeritz() || !navigator.onLine
+          || namuhLoading || (!force && Date.now() < namuhNextRefresh)) return;
+        namuhLoading = true;
+        namuhNextRefresh = Date.now() + 60000;
+        const generation = meritzRefreshGeneration;
+        try {
+          const cfg = getSupaConfig();
+          const token = await getBudgetAccessToken(cfg);
+          if (!token || generation !== meritzRefreshGeneration) return;
+          const response = await fetch(DEFAULT_SUPABASE_URL + '/functions/v1/namuh-read', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + token, apikey: cfg.anonKey },
+            redirect: 'error', signal: AbortSignal.timeout(45000),
+          });
+          if (generation !== meritzRefreshGeneration) return;
+          const data = await response.json();
+          if (generation !== meritzRefreshGeneration) return;
+          if (!response.ok || !data.ok || !Array.isArray(data.balances)) {
+            namuhStatus = data.stage === 'secrets' ? '나무 PLUG API 키 설정을 확인해 주세요.'
+              : '잔고 조회에 실패했습니다. 다음 조회 때 다시 시도합니다.';
+            return;
+          }
+          if (!data.failures || !namuhBalance) namuhBalance = data;
+          namuhStatus = data.failures ? '일부 계좌를 조회하지 못했습니다.' : '';
+        } catch {
+          if (generation === meritzRefreshGeneration) namuhStatus = '잔고 조회에 실패했습니다. 다음 조회 때 다시 시도합니다.';
+        } finally {
+          namuhLoading = false;
+          if (generation === meritzRefreshGeneration && state.activeTab === 'stocks' && canRefreshLiveMeritz()) render();
+        }
+      }
+
+      function renderNamuhAccount() {
+        if (samplePreview) return '';
+        const accounts = namuhBalance?.balances || [];
+        const rows = accounts.flatMap(account => account.holdings);
+        const sum = field => !namuhBalance || namuhBalance.failures || rows.some(row => !Number.isFinite(row[field]))
+          ? null : rows.reduce((total, row) => total + row[field], 0);
+        const evaluation = sum('valueWon');
+        const profit = sum('profitWon');
+        const cashText = value => Number.isFinite(value) ? fmtWon(value) : '미확인';
+        const profitText = value => Number.isFinite(value) ? fmtSignedWon(value) : '미확인';
+        return `<section class="card stock-balance p-5 space-y-3" aria-label="나무증권 미국주식 잔고">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-slate-900">나무증권 미국주식</h3>
+            <button type="button" data-action="refresh-namuh" class="shrink-0 rounded-lg border px-3 py-2 text-xs font-semibold">잔고 새로고침</button>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><div class="text-xs text-slate-500">보유 주식 평가금액</div><strong class="num">${cashText(evaluation)}</strong></div>
+            <div><div class="text-xs text-slate-500">평가손익</div><strong class="num ${profit > 0 ? 'text-rose-600' : profit < 0 ? 'text-blue-600' : ''}">${profitText(profit)}</strong></div>
+          </div>
+          <p class="text-xs text-slate-500" role="status">${displayText(namuhStatus || (namuhBalance ? '조회 · ' + displayMeritzSyncTime(namuhBalance.checkedAt) : '로그인하면 잔고를 자동 조회합니다.'))}</p>
+          ${accounts.map(account => `<div class="border-t border-slate-100 pt-2">
+            <div class="text-xs font-semibold">계좌 ${Number(account.number)}</div>
+            ${account.holdings.length ? account.holdings.map(row => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+              <div><strong>${displayText(row.name || row.ticker)}</strong> · ${displayText(row.ticker)} · ${Number(row.quantity)}주</div>
+              <div class="num">${cashText(row.valueWon)} · ${profitText(row.profitWon)}</div>
+            </div>`).join('') : '<p class="py-1 text-xs text-slate-500">보유 종목 없음</p>'}
+          </div>`).join('')}
+        </section>`;
+      }
+
       function renderStocksTab() {
         const account = stockAccount();
         const { holdings, cash, legacyDeposit, cost: stockCost, evaluation: stockEval, total: totalAccount } = account;
@@ -3352,6 +3422,8 @@
             <button type="button" data-open-trade="sell" class="py-2.5 px-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold shadow-xs transition">+ 매도 기록</button>
             <button type="button" data-action="sync-meritz" class="py-2.5 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition">메리츠 동기화</button>
           </div>
+
+          \${renderNamuhAccount()}
 
           <!-- Account Balance Summary Card -->
           <section class="card stock-balance desktop-column desktop-pair p-5 space-y-4">
@@ -4042,6 +4114,9 @@
         }
         else if (target.dataset.action === 'add-holding') {
           openAddHoldingModal();
+        }
+        else if (target.dataset.action === 'refresh-namuh') {
+          void refreshNamuh(true);
         }
         else if (target.dataset.action === 'sync-meritz') {
           openMeritzSyncModal();
@@ -5723,11 +5798,14 @@
         void refreshSharedMeritz();
         void refreshLiveMeritz();
         void refreshManualQuotes();
+        void refreshNamuh();
         void refreshLiveMeritzReport();
       });
       void refreshLiveMeritz();
       void refreshLiveMeritzReport();
       void refreshManualQuotes();
+      void refreshNamuh();
+      setInterval(refreshNamuh, 5000);
       setInterval(refreshManualQuotes, 5000);
       setInterval(refreshLiveMeritz, 5000);
       setInterval(refreshLiveMeritzReport, 15000);
