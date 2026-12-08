@@ -3780,7 +3780,7 @@
             <button type="button" data-action="add-holding" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-blue-700">+ 종목 수동 추가</button>
           </div>
           <div class="broker-holding-groups">
-          ${[...groups].map(([name, rows]) => {
+          ${[...groups].filter(([name]) => name !== '나무증권 계좌 1').map(([name, rows]) => {
             const totals = holdingsReturn(rows);
             const isNamuh = name.startsWith('나무증권');
             const color = isNamuh ? 'border-emerald-200 bg-emerald-50' : 'border-blue-200 bg-blue-50';
