@@ -819,7 +819,7 @@
         return data.session?.access_token || null;
       }
 
-      function openBudgetLoginModal() {
+      function openBudgetLoginModal(restoreAfterLogin = false) {
         const cfg = getSupaConfig();
         const client = getBudgetAuth(cfg);
         if (!client) {
@@ -869,6 +869,11 @@
         document.getElementById('budget-login-close').addEventListener('click', closeEditModal);
         client.auth.getSession().then(({ data }) => {
           if (!data.session) return;
+          if (restoreAfterLogin) {
+            closeEditModal();
+            void syncBudgetCloud(getSupaConfig(), 'load', true);
+            return;
+          }
           input.value = data.session.user.email || '';
           input.disabled = true;
           passwordFields.hidden = true;
@@ -915,6 +920,7 @@
               }
               closeEditModal();
               showToast('가계부에 로그인했습니다.');
+              if (restoreAfterLogin) void syncBudgetCloud(getSupaConfig(), 'load', true);
               return;
             }
             const { error } = await client.auth.signInWithOtp({
@@ -1285,26 +1291,19 @@
         </div>`;
       }
 
-      async function restoreBudgetFromScreen() {
-        openPrivacyModal();
+      function showBudgetMonth(month) {
+        [state.selectedYear, state.selectedMonth] = month.split('-').map(Number);
+        state.selectedDay = null;
+        state.activeTab = 'month';
+        state.monthSubView = 'list';
+        state.listFilter = 'all';
+        state.listSearch = '';
+      }
+
+      function restoreBudgetFromScreen() {
         if (samplePreview) return;
-        const cfg = getSupaConfig();
-        if (cfg.url === DEFAULT_SUPABASE_URL) {
-          if (!getBudgetAuth(cfg)) {
-            budgetCloudStatus('error', '로그인 기능을 불러오지 못했습니다. 페이지를 새로고침해 주세요.');
-            return;
-          }
-          try {
-            if (!await getBudgetAccessToken(cfg)) {
-              openBudgetLoginModal();
-              return;
-            }
-          } catch {
-            budgetCloudStatus('error', '로그인 상태를 확인하지 못했어요. 연결을 확인하고 다시 시도해 주세요.');
-            return;
-          }
-        }
-        await syncBudgetCloud(cfg, 'load', true);
+        openPrivacyModal();
+        void syncBudgetCloud(getSupaConfig(), 'load', true);
       }
 
       // ================= TAB 1: 월 (Monthly Budget & Calendar) =================
@@ -4384,12 +4383,7 @@
         else if (target.dataset.action === 'latest-budget-month') {
           const latest = latestBudgetMonth();
           if (!latest) return;
-          [state.selectedYear, state.selectedMonth] = latest.split('-').map(Number);
-          state.selectedDay = null;
-          state.activeTab = 'month';
-          state.monthSubView = 'list';
-          state.listFilter = 'all';
-          state.listSearch = '';
+          showBudgetMonth(latest);
           saveViewState();
           render();
           window.scrollTo({ top: 0 });
@@ -5499,7 +5493,11 @@
           budgetCloudStatus('syncing', direction === 'save' ? '가계부 저장 중…' : '클라우드 가계부 확인 중…');
           const token = cfg.url === DEFAULT_SUPABASE_URL ? await getBudgetAccessToken(cfg) : cfg.anonKey;
           if (!configStillCurrent()) return;
-          if (!token) return budgetCloudStatus('error', '이메일로 로그인하면 클라우드 가계부를 불러옵니다.');
+          if (!token) {
+            budgetCloudStatus('error', '이메일로 로그인하면 클라우드 가계부를 불러옵니다.');
+            if (interactive && direction === 'load' && getBudgetAuth(cfg)) openBudgetLoginModal(true);
+            return;
+          }
           const endpoint = new URL(cfg.url + '/rest/v1/finance_backups');
           const headers = { apikey: cfg.anonKey, Authorization: 'Bearer ' + token };
           const select = new URL(endpoint);
@@ -5543,7 +5541,7 @@
           const target = budgetCloudTarget({ ...cfg, syncId: key });
           const known = budgetCloudRevision.target === target ? budgetCloudRevision : {};
           if (direction === 'load') {
-            if (!row || !row.updated_at || (!budgetRecordCount(row.data) && budgetRecordCount(state))) {
+            if (!row || !row.updated_at || (!budgetRecordCount(row.data) && (interactive || budgetRecordCount(state)))) {
               return budgetCloudStatus('error', '불러올 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
             }
             if (budgetCloudRevision.pending && budgetCloudRevision.target === configTarget) {
@@ -5564,7 +5562,7 @@
             }
             const localAccount = state;
             const incoming = normalizeBudgetData(row.data);
-            if (!budgetRecordCount(incoming) && budgetRecordCount(localAccount)) {
+            if (!budgetRecordCount(incoming) && (interactive || budgetRecordCount(localAccount))) {
               return budgetCloudStatus('error', '불러온 백업에 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
             }
             state = incoming;
@@ -5591,12 +5589,20 @@
               syncStockAssetFromHoldings();
             }
             overlaySharedMeritz();
+            const latest = interactive ? latestBudgetMonth() : '';
+            if (latest) showBudgetMonth(latest);
             const localSaved = saveState(true);
             if (localSaved) rememberBudgetCloudRevision({ target, remoteAt: row.updated_at, pending: false, recordCount: budgetRecordCount(state) });
             if (key !== cfg.syncId) setSupaConfig({ ...cfg, syncId: key });
             render();
-            budgetCloudStatus(localSaved ? 'ok' : 'error', localSaved ? '클라우드 가계부를 불러왔습니다.' : '기록을 불러왔지만 이 기기에 저장할 공간이 부족합니다.');
-            if (interactive && localSaved) showToast('클라우드 가계부를 불러왔습니다.');
+            const count = budgetRecordCount(state).toLocaleString('ko-KR');
+            const message = localSaved ? '클라우드 가계부 ' + count + '건을 불러왔습니다.' : '기록을 불러왔지만 이 기기에 저장할 공간이 부족합니다.';
+            budgetCloudStatus(localSaved ? 'ok' : 'error', message);
+            if (interactive && latest) {
+              closeEditModal();
+              window.scrollTo({ top: 0 });
+              showToast(message);
+            }
             return;
           }
 
