@@ -717,6 +717,13 @@
       const LAST_SAVED_KEY = 'smart_finance_last_saved_v1';
       const LOCAL_TS_KEY = 'smart_finance_local_ts_v1';
       let autoSyncTimer = null;
+      let budgetCloudRequest;
+      let budgetCloudNextCheck = 0;
+      let budgetEditRevision = 0;
+      let budgetCloudMessage = '';
+      const CLOUD_REVISION_KEY = 'smart_finance_cloud_revision_v1';
+      let budgetCloudRevision = {};
+      try { budgetCloudRevision = JSON.parse(localStorage.getItem(CLOUD_REVISION_KEY) || '{}') || {}; } catch {}
       let budgetAuthClient;
       let budgetAuthKey;
       let sharedMeritzSnapshot;
@@ -763,6 +770,9 @@
           budgetAuthClient = window.supabase.createClient(DEFAULT_SUPABASE_URL, cfg.anonKey);
           budgetAuthClient.auth.onAuthStateChange((event, session) => {
             if (event === 'SIGNED_OUT') {
+              budgetEditRevision++;
+              clearTimeout(autoSyncTimer);
+              budgetCloudNextCheck = 0;
               sharedMeritzSnapshot = null;
               sharedMeritzCheckedAt = 0;
               meritzRefreshGeneration++;
@@ -788,6 +798,7 @@
               if (state.activeTab === 'goal') setTimeout(render, 0);
             } else if (session && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) {
               setTimeout(() => {
+                void refreshBudgetCloud(true);
                 void refreshBrokerOrders(true);
                 void refreshSharedMeritz();
                 void syncGoalSavings();
@@ -904,7 +915,6 @@
               }
               closeEditModal();
               showToast('가계부에 로그인했습니다.');
-              if (cfg.autoSync && cfg.syncId) pullFromSupabase(cfg, null, true);
               return;
             }
             const { error } = await client.auth.signInWithOtp({
@@ -1092,11 +1102,11 @@
               url,
               anonKey: (p.anonKey || '').trim() || (url === DEFAULT_SUPABASE_URL ? DEFAULT_SUPABASE_PUBLIC_KEY : ''),
               syncId: (p.syncId || '').trim(),
-              autoSync: Boolean(p.autoSync)
+              autoSync: url === DEFAULT_SUPABASE_URL && !p.syncPreferenceSaved ? true : Boolean(p.autoSync)
             };
           }
         } catch (e) {}
-        return { url: DEFAULT_SUPABASE_URL, anonKey: DEFAULT_SUPABASE_PUBLIC_KEY, syncId: '', autoSync: false };
+        return { url: DEFAULT_SUPABASE_URL, anonKey: DEFAULT_SUPABASE_PUBLIC_KEY, syncId: '', autoSync: true };
       }
 
       function setSupaConfig(cfg) {
@@ -1105,7 +1115,8 @@
             url: (cfg.url || '').trim().replace(/\/+$/, ''),
             anonKey: (cfg.anonKey || '').trim(),
             syncId: (cfg.syncId || '').trim(),
-            autoSync: Boolean(cfg.autoSync)
+            autoSync: Boolean(cfg.autoSync),
+            syncPreferenceSaved: true
           }));
         } catch (e) {}
         updateSyncBadge();
@@ -1120,7 +1131,7 @@
         const lbl = document.getElementById('sync-btn-label');
         if (!dot || !lbl) return;
         const cfg = getSupaConfig();
-        if (!cfg.url || !cfg.anonKey || !cfg.syncId) {
+        if (!cfg.url || !cfg.anonKey || (!cfg.syncId && cfg.url !== DEFAULT_SUPABASE_URL)) {
           dot.className = 'w-2 h-2 rounded-full bg-slate-400';
           lbl.textContent = '자동연동·백업';
           return;
@@ -1163,14 +1174,16 @@
       }
 
       function scheduleCloudSave() {
+        budgetEditRevision++;
         const cfg = getSupaConfig();
-        if (!samplePreview && cfg.autoSync && cfg.url.startsWith('https://') && cfg.anonKey && cfg.syncId) {
-          clearTimeout(autoSyncTimer);
-          updateSyncBadge('syncing');
-          autoSyncTimer = setTimeout(() => {
-            pushToSupabase(cfg, null, true);
-          }, 1200);
-        }
+        if (samplePreview || !cfg.autoSync || !cfg.syncId || !canConnectBudgetCloud(cfg)) return;
+        const target = budgetCloudTarget(cfg);
+        rememberBudgetCloudRevision({
+          target, remoteAt: budgetCloudRevision.target === target ? budgetCloudRevision.remoteAt : undefined,
+          pending: true,
+        });
+        clearTimeout(autoSyncTimer);
+        autoSyncTimer = setTimeout(() => void refreshBudgetCloud(true), 1200);
       }
 
       function destroyCharts() {
@@ -4754,6 +4767,7 @@
           pinLockScreen.classList.add('hidden');
           pinLockScreen.classList.remove('flex');
           pinUnlockError.classList.add('hidden');
+          void refreshBudgetCloud(true);
         } else {
           pinUnlockError.classList.remove('hidden');
           pinUnlockInput.value = '';
@@ -4761,8 +4775,8 @@
         }
       });
 
-      function exportBackupJson() {
-        const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      function exportBackupJson(data = state) {
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         const today = new Date().toISOString().slice(0, 10);
@@ -5352,133 +5366,191 @@
         showToast('엑셀용 CSV 파일을 다운로드했습니다.');
       }
 
-      async function pushToSupabase(cfg, statusEl, silent) {
-        if (samplePreview) return;
-        if (!cfg.url || !cfg.url.startsWith('https://') || !cfg.anonKey || !cfg.syncId) {
-          if (statusEl) {
-            statusEl.textContent = 'Supabase URL, Anon Key, 나만의 동기화 키를 모두 입력해 주세요.';
-            statusEl.className = 'text-[11px] font-semibold text-rose-600';
-          }
-          return;
-        }
-        updateSyncBadge('syncing');
-        if (statusEl) {
-          statusEl.textContent = 'Supabase 클라우드에 저장 중...';
-          statusEl.className = 'text-[11px] font-semibold text-blue-600';
-        }
-        try {
-          const token = cfg.url === DEFAULT_SUPABASE_URL ? await getBudgetAccessToken(cfg) : cfg.anonKey;
-          if (!token) {
-            updateSyncBadge('error');
-            if (statusEl) statusEl.textContent = '백업을 저장하려면 가계부 이메일 로그인을 해 주세요.';
-            return;
-          }
-          const endpoint = `${cfg.url}/rest/v1/finance_backups`;
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': cfg.anonKey,
-              'Authorization': `Bearer ${token}`,
-              'Prefer': 'resolution=merge-duplicates'
-            },
-            body: JSON.stringify({
-              id: cfg.syncId,
-              data: state,
-              updated_at: new Date().toISOString()
-            })
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          updateSyncBadge('ok');
-          if (statusEl) {
-            statusEl.textContent = 'Supabase 클라우드에 자동 저장되었습니다.';
-            statusEl.className = 'text-[11px] font-semibold text-emerald-600';
-          }
-          if (!silent) showToast('클라우드에 저장되었습니다!');
-        } catch (err) {
-          updateSyncBadge('error');
-          if (statusEl) {
-            statusEl.textContent = '저장 실패: Supabase URL·Anon Key 또는 테이블 생성(supabase-setup.sql)을 확인해 주세요.';
-            statusEl.className = 'text-[11px] font-semibold text-rose-600';
-          }
+      function canConnectBudgetCloud(cfg) {
+        return cfg.url.startsWith('https://') && cfg.anonKey && !cfg.syncId.startsWith('__')
+          && (cfg.syncId || cfg.url === DEFAULT_SUPABASE_URL);
+      }
+
+      function budgetCloudTarget(cfg) {
+        return cfg.url + '/' + cfg.syncId;
+      }
+
+      function rememberBudgetCloudRevision(revision) {
+        budgetCloudRevision = revision;
+        try { localStorage.setItem(CLOUD_REVISION_KEY, JSON.stringify(revision)); } catch {}
+      }
+
+      function budgetRecordCount(data) {
+        return data.transactions.filter(row => row && !isMeritzCashRecord(row)).length;
+      }
+
+      function budgetCloudStatus(status, message) {
+        budgetCloudMessage = message;
+        updateSyncBadge(status);
+        const element = document.getElementById('cloud-sync-status');
+        if (element) {
+          element.textContent = message;
+          element.className = 'text-[11px] font-semibold ' + (status === 'error' ? 'text-rose-600' : 'text-slate-600');
         }
       }
 
-      async function pullFromSupabase(cfg, statusEl, silent) {
+      async function refreshBudgetCloud(force = false) {
+        const cfg = getSupaConfig();
+        if (samplePreview || !cfg.autoSync || !canConnectBudgetCloud(cfg) || !navigator.onLine
+          || document.hidden || !pinLockScreen.classList.contains('hidden')
+          || budgetCloudRequest || (!force && Date.now() < budgetCloudNextCheck)) return;
+        const pending = budgetCloudRevision.target === budgetCloudTarget(cfg) && budgetCloudRevision.pending;
+        await syncBudgetCloud(cfg, pending ? 'save' : 'load', false);
+      }
+
+      async function syncBudgetCloud(cfg, direction, interactive) {
         if (samplePreview) return;
-        if (!cfg.url || !cfg.url.startsWith('https://') || !cfg.anonKey || !cfg.syncId) {
-          if (statusEl) {
-            statusEl.textContent = 'Supabase URL, Anon Key, 나만의 동기화 키를 모두 입력해 주세요.';
-            statusEl.className = 'text-[11px] font-semibold text-rose-600';
-          }
+        if (budgetCloudRequest) {
+          if (!interactive) return;
+          await budgetCloudRequest;
+          return syncBudgetCloud(getSupaConfig(), direction, true);
+        }
+        if (!canConnectBudgetCloud(cfg) || (direction === 'save' && !cfg.syncId)) {
+          budgetCloudStatus('error', '연결 주소와 동기화 키를 확인해 주세요.');
           return;
         }
-        updateSyncBadge('syncing');
-        if (statusEl) {
-          statusEl.textContent = 'Supabase에서 최신 기록을 불러오는 중...';
-          statusEl.className = 'text-[11px] font-semibold text-blue-600';
-        }
-        try {
+        budgetCloudNextCheck = Date.now() + 60000;
+        const editRevision = budgetEditRevision;
+        const configTarget = budgetCloudTarget(cfg);
+        const configStillCurrent = () => {
+          const current = getSupaConfig();
+          return budgetCloudTarget(current) === configTarget && current.anonKey === cfg.anonKey
+            && current.autoSync === cfg.autoSync;
+        };
+        budgetCloudRequest = (async () => {
+          budgetCloudStatus('syncing', direction === 'save' ? '가계부 저장 중…' : '클라우드 가계부 확인 중…');
           const token = cfg.url === DEFAULT_SUPABASE_URL ? await getBudgetAccessToken(cfg) : cfg.anonKey;
-          if (!token) {
-            updateSyncBadge('error');
-            if (statusEl) statusEl.textContent = '백업을 불러오려면 가계부 이메일 로그인을 해 주세요.';
+          if (!configStillCurrent()) return;
+          if (!token) return budgetCloudStatus('error', '이메일로 로그인하면 클라우드 가계부를 불러옵니다.');
+          const endpoint = new URL(cfg.url + '/rest/v1/finance_backups');
+          const headers = { apikey: cfg.anonKey, Authorization: 'Bearer ' + token };
+          const select = new URL(endpoint);
+          select.searchParams.set('select', 'id,data,updated_at');
+          if (cfg.syncId) select.searchParams.set('id', 'eq.' + cfg.syncId);
+          const read = async url => {
+            const response = await fetch(url, { headers, cache: 'no-store', signal: AbortSignal.timeout(12000) });
+            if (!response.ok) throw new Error('Backup fetch failed');
+            const rows = await response.json();
+            if (!Array.isArray(rows)) throw new Error('Invalid backup list');
+            return rows;
+          };
+          if (direction === 'load' && !interactive && cfg.syncId
+            && budgetCloudRevision.target === configTarget && budgetCloudRevision.remoteAt && !budgetCloudRevision.pending) {
+            const revisionQuery = new URL(select);
+            revisionQuery.searchParams.set('select', 'updated_at');
+            const [remoteRevision] = await read(revisionQuery);
+            if (!configStillCurrent() || editRevision !== budgetEditRevision) {
+              budgetCloudNextCheck = 0;
+              return;
+            }
+            if (remoteRevision?.updated_at === budgetCloudRevision.remoteAt) {
+              return budgetCloudStatus('ok', '클라우드 가계부가 최신 상태입니다.');
+            }
+          }
+          let row = cfg.syncId ? (await read(select))[0] : null;
+          if (row && (!Array.isArray(row.data?.transactions) || !row.updated_at)) throw new Error('Invalid backup');
+          let key = cfg.syncId;
+          if (direction === 'load' && cfg.url === DEFAULT_SUPABASE_URL && (!row || !budgetRecordCount(row.data))) {
+            select.searchParams.delete('id');
+            select.searchParams.set('limit', '50');
+            const candidates = await read(select);
+            const populated = candidates.filter(candidate => !candidate.id.startsWith('__')
+              && Array.isArray(candidate.data?.transactions) && budgetRecordCount(candidate.data) > 0);
+            if (populated.length === 1 && candidates.length < 50) {
+              [row] = populated;
+              key = row.id;
+            } else if (populated.length > 1 || candidates.length === 50) {
+              return budgetCloudStatus('error', '가계부 백업이 여러 개 있어요. 동기화 키를 확인해 주세요.');
+            }
+          }
+          if (!configStillCurrent() || editRevision !== budgetEditRevision) {
+            budgetCloudNextCheck = 0;
             return;
           }
-          const endpoint = `${cfg.url}/rest/v1/finance_backups?id=eq.${encodeURIComponent(cfg.syncId)}&select=data,updated_at`;
-          const res = await fetch(endpoint, {
-            method: 'GET',
-            headers: {
-              'apikey': cfg.anonKey,
-              'Authorization': `Bearer ${token}`
+          const target = budgetCloudTarget({ ...cfg, syncId: key });
+          const known = budgetCloudRevision.target === target ? budgetCloudRevision : {};
+          if (direction === 'load') {
+            if (!row || !row.updated_at || (!budgetRecordCount(row.data) && budgetRecordCount(state))) {
+              return budgetCloudStatus('error', '불러올 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
             }
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const rows = await res.json();
-          if (!Array.isArray(rows) || !rows.length || !rows[0].data || !Array.isArray(rows[0].data.transactions)) {
-            updateSyncBadge('ok');
-            if (statusEl) {
-              statusEl.textContent = '해당 동기화 키로 저장된 기록이 아직 없습니다. 먼저 [지금 저장]을 눌러주세요.';
-              statusEl.className = 'text-[11px] font-semibold text-amber-700';
+            if (budgetCloudRevision.pending && budgetCloudRevision.target === configTarget) {
+              if (!interactive || !window.confirm('이 기기에 아직 클라우드에 저장되지 않은 변경이 있어요. 이전 기기 기록을 백업으로 보관하고 클라우드 기록을 불러올까요?')) {
+                return budgetCloudStatus('error', '이 기기의 저장 대기 기록을 유지했습니다.');
+              }
             }
-            return;
-          }
-          const cloudTs = new Date(rows[0].updated_at || 0).getTime();
-          let localTs = 0;
-          try { localTs = Number(localStorage.getItem(LOCAL_TS_KEY) || 0); } catch (e) {}
-
-          if (!silent || cloudTs > localTs) {
+            // Keep a recoverable local copy when adopting a different backup or replacing pending edits.
+            if ((known.remoteAt === undefined || known.pending) && budgetRecordCount(state)
+              && JSON.stringify(state.transactions) !== JSON.stringify(row.data.transactions)) {
+              try {
+                if (known.pending || !localStorage.getItem(CLOUD_REVISION_KEY + ':previous')) {
+                  localStorage.setItem(CLOUD_REVISION_KEY + ':previous', JSON.stringify(state));
+                }
+              } catch {
+                return budgetCloudStatus('error', '이 기기의 이전 기록을 보관할 공간이 부족해 불러오기를 중단했습니다.');
+              }
+            }
             const localAccount = state;
-            state = normalizeBudgetData(rows[0].data);
+            const incoming = normalizeBudgetData(row.data);
+            if (!budgetRecordCount(incoming) && budgetRecordCount(localAccount)) {
+              return budgetCloudStatus('error', '불러온 백업에 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
+            }
+            state = incoming;
+            if (known.remoteAt) {
+              for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
+                if (localAccount[field] !== undefined) state[field] = localAccount[field];
+              }
+            }
             if (meritzTimestamp(localAccount.meritzSyncedAt) > meritzTimestamp(state.meritzSyncedAt)) {
-              state.holdings = holdingsWithMeritz(localAccount.holdings.filter(isMeritzHolding));
+              state.holdings = holdingsWithMeritz((localAccount.holdings || []).filter(isMeritzHolding));
               state.meritzSyncedAt = localAccount.meritzSyncedAt;
               state.meritzDeposit = localAccount.meritzDeposit;
               state.meritzCash = { ...state.meritzCash, ...localAccount.meritzCash };
               syncStockAssetFromHoldings();
             }
             overlaySharedMeritz();
-            saveState(true);
+            const localSaved = saveState(true);
+            if (localSaved) rememberBudgetCloudRevision({ target, remoteAt: row.updated_at, pending: false });
+            if (key !== cfg.syncId) setSupaConfig({ ...cfg, syncId: key });
             render();
-            if (!silent) {
-              closeEditModal();
-              showToast('클라우드에서 최신 기록을 불러왔습니다!');
-            } else {
-              showToast('클라우드 최신 기록으로 자동 동기화되었습니다.');
-            }
+            budgetCloudStatus(localSaved ? 'ok' : 'error', localSaved ? '클라우드 가계부를 불러왔습니다.' : '기록을 불러왔지만 이 기기에 저장할 공간이 부족합니다.');
+            if (interactive && localSaved) showToast('클라우드 가계부를 불러왔습니다.');
+            return;
           }
-          updateSyncBadge('ok');
-          if (statusEl) {
-            statusEl.textContent = '클라우드 기록을 성공적으로 불러왔습니다.';
-            statusEl.className = 'text-[11px] font-semibold text-emerald-600';
+
+          if ((!interactive && known.remoteAt === undefined) || (row && known.remoteAt !== row.updated_at)) {
+            return budgetCloudStatus('error', '클라우드 기록을 덮어쓰지 않았어요. 이 기기의 기록을 백업한 뒤 최신 내역을 불러와 주세요.');
           }
-        } catch (err) {
-          updateSyncBadge('error');
-          if (statusEl) {
-            statusEl.textContent = '불러오기 실패: 연결 정보와 테이블 설정을 확인해 주세요.';
-            statusEl.className = 'text-[11px] font-semibold text-rose-600';
+          const updatedAt = new Date(Math.max(Date.now(), (Date.parse(row?.updated_at) || 0) + 1)).toISOString();
+          endpoint.searchParams.set('select', 'updated_at');
+          if (row) {
+            endpoint.searchParams.set('id', 'eq.' + key);
+            endpoint.searchParams.set('updated_at', 'eq.' + row.updated_at);
           }
-        }
+          const response = await fetch(endpoint, {
+            method: row ? 'PATCH' : 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+            body: JSON.stringify({ ...(row ? {} : { id: key }), data: state, updated_at: updatedAt }),
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!response.ok) throw new Error('Backup save failed');
+          const saved = (await response.json())[0];
+          if (!configStillCurrent()) return;
+          if (!saved?.updated_at) return budgetCloudStatus('error', '다른 기기에서 먼저 저장해 이 기기의 변경을 보관 중입니다.');
+          const pending = editRevision !== budgetEditRevision;
+          rememberBudgetCloudRevision({ target, remoteAt: saved.updated_at, pending });
+          if (pending) budgetCloudNextCheck = 0;
+          budgetCloudStatus('ok', '클라우드에 가계부를 저장했습니다.');
+        })().catch(() => {
+          if (!configStillCurrent()) return;
+          budgetCloudNextCheck = Date.now() + 15000;
+          budgetCloudStatus('error', '클라우드 연결을 완료하지 못했어요. 이 기기의 기록을 유지했습니다.');
+        }).finally(() => { budgetCloudRequest = null; });
+        await budgetCloudRequest;
       }
 
       function openPrivacyModal() {
@@ -5510,7 +5582,7 @@
               <button type="button" id="btn-cloud-download" class="py-2 rounded-xl bg-white border border-emerald-300 hover:bg-emerald-50 text-emerald-800 text-[11px] font-bold">불러오기</button>
             </div>
             <button type="button" id="btn-budget-auth" class="w-full py-2 rounded-xl border border-emerald-300 bg-white text-emerald-800 text-[11px] font-bold">가계부 이메일 로그인</button>
-            <div id="cloud-sync-status" class="text-[11px] text-slate-500"></div>
+            <div id="cloud-sync-status" role="status" class="text-[11px] text-slate-500">${displayText(budgetCloudMessage)}</div>
           </div>
 
           <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
@@ -5523,6 +5595,7 @@
               <button type="button" id="btn-import-json" class="py-2 px-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-800">파일 불러오기</button>
               <button type="button" id="btn-export-csv" class="py-2 px-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-emerald-700">엑셀(.csv)</button>
             </div>
+            <button type="button" id="btn-export-previous-budget" hidden class="w-full text-left text-xs font-bold text-blue-700">이 기기의 이전 기록 내려받기</button>
             <button type="button" id="btn-open-realbyte-import" class="w-full py-2.5 rounded-xl border border-emerald-300 bg-white text-emerald-800 text-sm font-semibold hover:bg-emerald-50">편한가계부 엑셀 가져오기</button>
           </div>
 
@@ -5562,9 +5635,17 @@
         editModal.classList.add('flex');
 
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
-        document.getElementById('btn-export-json').addEventListener('click', exportBackupJson);
+        document.getElementById('btn-export-json').addEventListener('click', () => exportBackupJson());
         document.getElementById('btn-import-json').addEventListener('click', () => jsonImportInput.click());
         document.getElementById('btn-export-csv').addEventListener('click', exportCsvFile);
+        const previousBackup = document.getElementById('btn-export-previous-budget');
+        try {
+          const previous = localStorage.getItem(CLOUD_REVISION_KEY + ':previous');
+          if (previous) {
+            previousBackup.hidden = false;
+            previousBackup.addEventListener('click', () => exportBackupJson(JSON.parse(previous)));
+          }
+        } catch {}
         document.getElementById('btn-open-realbyte-import').addEventListener('click', openRealbyteImport);
         document.getElementById('btn-clear-all-data').addEventListener('click', openClearConfirmModal);
 
@@ -5574,7 +5655,6 @@
           syncId: document.getElementById('input-supa-id').value.trim(),
           autoSync: document.getElementById('chk-auto-sync').checked
         });
-        const syncStatus = document.getElementById('cloud-sync-status');
         document.getElementById('btn-budget-auth').addEventListener('click', () => {
           setSupaConfig(readFormCfg());
           openBudgetLoginModal();
@@ -5584,16 +5664,17 @@
           const nextCfg = readFormCfg();
           setSupaConfig(nextCfg);
           showToast(nextCfg.autoSync ? '자동연동 설정이 저장되었습니다.' : '연동 설정이 저장되었습니다.');
+          if (nextCfg.autoSync) void refreshBudgetCloud(true);
         });
         document.getElementById('btn-cloud-upload').addEventListener('click', () => {
           const nextCfg = readFormCfg();
           setSupaConfig(nextCfg);
-          pushToSupabase(nextCfg, syncStatus, false);
+          void syncBudgetCloud(getSupaConfig(), 'save', true);
         });
         document.getElementById('btn-cloud-download').addEventListener('click', () => {
           const nextCfg = readFormCfg();
           setSupaConfig(nextCfg);
-          pullFromSupabase(nextCfg, syncStatus, false);
+          void syncBudgetCloud(getSupaConfig(), 'load', true);
         });
 
         document.getElementById('btn-save-pin').addEventListener('click', () => {
@@ -5643,6 +5724,8 @@
         document.getElementById('btn-cancel-clear').addEventListener('click', openPrivacyModal);
         document.getElementById('btn-confirm-clear').addEventListener('click', () => {
           clearTimeout(autoSyncTimer);
+          budgetEditRevision++;
+          rememberBudgetCloudRevision({});
           setSupaConfig({ ...getSupaConfig(), autoSync: false });
           const keepProxy = state.meritzProxyUrl || '';
           state = createEmptyState();
@@ -6052,18 +6135,19 @@
       }
       const initCfg = getSupaConfig();
       getBudgetAuth(initCfg);
-      if (initCfg.autoSync && initCfg.url.startsWith('https://') && initCfg.anonKey && initCfg.syncId) {
-        pullFromSupabase(initCfg, null, true);
-      }
+      void refreshBudgetCloud();
+      setInterval(refreshBudgetCloud, 15000);
       void refreshSharedMeritz();
       void syncGoalSavings();
       window.addEventListener('pageshow', event => {
         if (!event.persisted) return;
+        void refreshBudgetCloud(true);
         void refreshSharedMeritz();
         void syncGoalSavings();
         void refreshLiveMeritzReport();
       });
       window.addEventListener('online', () => {
+        void refreshBudgetCloud(true);
         void syncGoalSavings();
         void refreshSharedMeritz(true);
         void refreshLiveMeritz();
@@ -6071,6 +6155,7 @@
       });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) return;
+        void refreshBudgetCloud();
         void syncGoalSavings();
         void refreshSharedMeritz();
         void refreshLiveMeritz();
