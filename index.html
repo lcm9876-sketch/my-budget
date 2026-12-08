@@ -3258,6 +3258,7 @@
         if (!quote || Date.now() - Date.parse(quote.checkedAt) > 300000) return holding;
         return {
           ...holding, quoteUsd: quote.priceUsd, quoteAt: quote.checkedAt,
+          quoteSession: quote.session, quoteWon: quote.priceWon,
           ...(quote.priceWon > 0 ? { currentPrice: quote.priceWon, valueWon: Math.round(quote.priceWon * holding.qty) } : {}),
         };
       }
@@ -3320,6 +3321,7 @@
             <button type="button" data-action="refresh-namuh" class="shrink-0 rounded-lg border px-3 py-2 font-semibold">통합 잔고 새로고침</button>
           </div>
           <p>미국주식 현재가 · 메리츠 ${quotes ? '시세가 확인된 ' + quotes + '개 보유 항목에 적용' : '시세 조회 대기'}</p>
+          <p>원화 수익률은 (현재 원화 평가액 − 매입금액) ÷ 매입금액으로 계산합니다. 환율 변동이 반영됩니다.</p>
         </div>`;
       }
 
@@ -3351,8 +3353,7 @@
         const meritzLifetimePl = meritzHistory.reduce((total, row) => total + Number(row.realizedPl || 0), 0);
         const firstMeritzDate = meritzHistory.map(row => row.date).sort()[0];
 
-        const evalPl = stockEval - stockCost;
-        const evalRet = stockCost > 0 ? (evalPl / stockCost) * 100 : 0;
+        const stockReturn = holdingsReturn(holdings);
 
         // Monthly realized P&L (1..12)
         const monthlyPl = Array(12).fill(0);
@@ -3523,11 +3524,11 @@
               </div>
               <div>
                 <div class="text-[11px] text-slate-500">평가손익</div>
-                <div class="text-sm font-extrabold num mt-0.5 ${evalPl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${account.incompletePositions ? '미확인' : fmtStockSigned(evalPl)}</div>
+                <div class="text-sm font-extrabold num mt-0.5 ${returnColor(stockReturn?.profit)}">${account.incompletePositions || !stockReturn ? '조회 대기' : fmtStockSigned(stockReturn.profit)}</div>
               </div>
               <div>
-                <div class="text-[11px] text-slate-500">주식 수익률</div>
-                <div class="text-sm font-extrabold num mt-0.5 ${evalPl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${account.incompletePositions ? '미확인' : (evalRet >= 0 ? '+' : '') + evalRet.toFixed(2) + '%'}</div>
+                <div class="text-[11px] text-slate-500">보유 주식 수익률 (원화)</div>
+                <div class="text-sm font-extrabold num mt-0.5 ${returnColor(stockReturn?.profit)}">${account.incompletePositions || !stockReturn ? '조회 대기' : returnPercent(stockReturn.rate)}</div>
               </div>
             </div>
 
@@ -3563,6 +3564,8 @@
           </section>
 
           <!-- Realized P&L Performance Report Hero (matching screenshot) -->
+          ${renderBrokerHoldings(holdings)}
+
           <section class="navy-hero stock-report desktop-column desktop-pair p-5 text-white">
             <div class="flex items-center justify-between text-xs text-blue-200">
               <span class="font-bold text-white">매매 성과 리포트</span>
@@ -3622,46 +3625,80 @@
 
           ${reportSubHtml}
 
-          <!-- Holdings Breakdown List -->
-          <section class="card p-5 space-y-3">
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-bold text-slate-900">보유 종목 · 종목별 투자금 (${holdings.length})</h3>
-              <button type="button" data-action="add-holding" class="text-xs font-bold text-blue-600 hover:underline">+ 종목 수동 추가</button>
-            </div>
-            ${holdings.length ? `
-              <div class="divide-y divide-slate-100">
-                ${holdings.map(h => {
-                  const ev = holdingValue(h);
-                  const cost = holdingCost(h);
-                  const pl = ev - cost;
-                  const hasCost = !h.source || Number.isFinite(h.costWon);
-                  const ret = hasCost && cost > 0 ? (pl / cost) * 100 : null;
-                  const source = h.source ? h.source + ' 계좌 ' + h.accountNumber : isMeritzHolding(h) ? '메리츠증권' : '직접 입력';
-                  const livePrice = h.quoteUsd != null ? formatForeignCash('USD', h.quoteUsd) + ' · 메리츠 시세'
-                    : h.currentPrice == null ? '미확인' : fmtStockMoney(h.currentPrice) + ' · 잔고 기준';
-                  const weight = stockEval > 0 ? (ev / stockEval) * 100 : 0;
-                  return `
-                    <div class="py-3 flex items-center justify-between gap-2">
-                      <div class="min-w-0">
-                        <div class="text-xs font-bold text-slate-900 truncate">${displayText(h.name)} <span class="text-[10px] font-normal text-slate-400">${displayText(h.ticker)} · ${displayText(source)} · 비중 ${weight.toFixed(1)}%</span></div>
-                        <div class="text-[11px] text-slate-500 num mt-0.5">${h.qty}주 · 평단 ${h.avgPrice == null ? '미확인' : fmtStockMoney(h.avgPrice)} · 현재 ${livePrice}</div>
-                      </div>
-                      <div class="flex items-center gap-2 shrink-0">
-                        <div class="text-right">
-                          <div class="text-xs font-extrabold num text-slate-900">${fmtStockMoney(ev)}</div>
-                          <div class="text-[11px] font-bold num ${pl >= 0 ? 'text-rose-600' : 'text-blue-600'}">${ret == null ? '손익 미확인' : fmtStockSigned(pl) + ' (' + (ret >= 0 ? '+' : '') + ret.toFixed(1) + '%)'}</div>
-                        </div>
-                        ${h.source || isMeritzHolding(h) ? '' : `<button type="button" data-delete-holding="${h.id}" title="삭제" class="p-1 text-slate-300 hover:text-rose-500">
-                          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-                        </button>`}
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            ` : '<div class="text-xs text-slate-400 text-center py-5">보유 종목이 없습니다. 상단 <strong>메리츠 동기화</strong>를 눌러 잔고를 불러오세요.</div>'}
-          </section>
         `;
+      }
+
+      function holdingsReturn(holdings) {
+        if (!holdings.length || holdings.some(row => holdingCost(row) <= 0 || holdingValue(row) <= 0 ||
+          (usQuoteSymbol(row) && !(row.quoteWon > 0)))) return null;
+        const value = holdings.reduce((sum, row) => sum + holdingValue(row), 0);
+        const cost = holdings.reduce((sum, row) => sum + holdingCost(row), 0);
+        return { value, cost, profit: value - cost, rate: (value - cost) / cost * 100 };
+      }
+
+      function returnPercent(rate) {
+        return (rate > 0 ? '+' : '') + rate.toFixed(2) + '%';
+      }
+
+      function returnColor(value) {
+        return value > 0 ? 'text-rose-600' : value < 0 ? 'text-blue-600' : 'text-slate-600';
+      }
+
+      function renderBrokerHoldings(holdings) {
+        const groups = new Map([['메리츠증권', []]]);
+        for (const account of namuhBalance?.balances || []) {
+          groups.set('나무증권 계좌 ' + account.number, []);
+        }
+        for (const row of holdings) {
+          const name = row.source ? row.source + ' 계좌 ' + row.accountNumber
+            : isMeritzHolding(row) ? '메리츠증권' : '직접 입력';
+          if (!groups.has(name)) groups.set(name, []);
+          groups.get(name).push(row);
+        }
+        const sessionLabel = { daytime: '주간거래', after: '애프터장', standard: '일반 시세' };
+        return `<section class="card p-5 space-y-3" aria-label="증권사별 보유 종목과 수익률">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-slate-900">증권사별 보유 종목과 수익률</h3>
+            <button type="button" data-action="add-holding" class="text-xs font-bold text-blue-600">+ 종목 수동 추가</button>
+          </div>
+          ${[...groups].map(([name, rows]) => {
+            const totals = holdingsReturn(rows);
+            const isNamuh = name.startsWith('나무증권');
+            return `<div class="rounded-xl border border-slate-200 px-3 py-2">
+              <div class="flex flex-wrap justify-between gap-2 text-sm">
+                <h4 class="font-bold">${displayText(name)} · ${rows.length}종목</h4>
+                <strong class="num ${returnColor(totals?.profit)}">${totals ? returnPercent(totals.rate) : rows.length ? '수익률 조회 대기' : '—'}</strong>
+              </div>
+              ${totals ? `<p class="pt-1 text-xs text-slate-600">평가액 ${fmtWon(totals.value)} · 평가손익 ${fmtSignedWon(totals.profit)}</p>` : ''}
+              ${isNamuh && namuhStatus ? `<p class="pt-1 text-xs text-amber-700">${displayText(namuhStatus)}</p>` : ''}
+              ${rows.map(row => {
+                const stats = holdingsReturn([row]);
+                const us = usQuoteSymbol(row);
+                const cost = holdingCost(row);
+                const quote = row.quoteUsd > 0
+                  ? formatForeignCash('USD', row.quoteUsd) + ' · 메리츠 ' + (sessionLabel[row.quoteSession] || '시세')
+                  : us ? '메리츠 시세 조회 대기'
+                  : row.currentPrice > 0 ? fmtWon(row.currentPrice) + (isMeritzHolding(row) ? ' · 메리츠 잔고' : '') : '미확인';
+                return `<div class="mt-2 flex flex-wrap items-start justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
+                  <div class="min-w-0">
+                    <div class="break-words"><strong>${displayText(row.name)}</strong> · ${displayText(row.ticker)} · ${row.qty}주</div>
+                    <div class="mt-1 text-slate-600">매입금액 ${cost > 0 ? fmtWon(cost) : '미확인'} · 현재가 ${quote}</div>
+                    ${row.quoteAt ? `<div class="text-[11px] text-slate-500">조회 ${displayText(displayMeritzSyncTime(row.quoteAt))}</div>` : ''}
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <div class="text-right">
+                      <strong class="num ${returnColor(stats?.profit)}">${stats ? returnPercent(stats.rate) : '조회 대기'}</strong>
+                      ${stats ? `<div class="num text-slate-600">${fmtWon(stats.value)} · ${fmtSignedWon(stats.profit)}</div>` : ''}
+                    </div>
+                    ${!row.source && !isMeritzHolding(row) ? `<button type="button" data-delete-holding="${displayText(row.id)}" class="px-2 py-1 text-slate-500">삭제</button>` : ''}
+                  </div>
+                </div>`;
+              }).join('')}
+              ${rows.length ? '' : '<p class="pt-1 text-xs text-slate-500">표시할 보유 종목 없음</p>'}
+            </div>`;
+          }).join('')}
+          ${namuhBalance ? '' : '<p class="text-xs text-slate-500">나무증권 잔고 조회 후 계좌와 종목이 표시됩니다.</p>'}
+        </section>`;
       }
 
       function renderStockTradeRow(t) {
