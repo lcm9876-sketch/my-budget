@@ -3258,10 +3258,14 @@
         return (namuhBalance?.balances || []).flatMap(account => account.holdings.map(row => {
           const costWon = Number.isFinite(row.valueWon) && Number.isFinite(row.profitWon)
             ? row.valueWon - row.profitWon : null;
+          const costUsd = Number.isFinite(row.valueUsd) && Number.isFinite(row.profitUsd)
+            ? row.valueUsd - row.profitUsd : null;
           return {
             id: 'namuh_' + account.number + '_' + row.ticker, ticker: row.ticker,
             name: row.name || row.ticker, qty: row.quantity, costWon,
             valueWon: row.valueWon, avgPrice: costWon == null ? null : costWon / row.quantity,
+            avgPriceUsd: costUsd > 0 ? costUsd / row.quantity : null,
+            avgPriceUsdEstimated: costUsd > 0,
             currentPrice: row.valueWon == null ? null : row.valueWon / row.quantity,
             source: '나무증권', accountNumber: account.number,
           };
@@ -3824,8 +3828,9 @@
                       ${stats ? `<div class="num text-xs font-bold ${returnColor(stats.profit)}">${fmtSignedWon(stats.profit)}</div>` : ''}
                     </div>
                   </div>
-                  <dl class="mt-2 grid grid-cols-2 gap-x-2 gap-y-2 rounded-lg bg-slate-50 px-2.5 py-2 text-xs sm:grid-cols-3">
+                  <dl class="mt-2 grid grid-cols-2 gap-x-2 gap-y-2 rounded-lg bg-slate-50 px-2.5 py-2 text-xs ${us ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}">
                     <div><dt class="text-slate-600">현재가</dt><dd class="num font-bold">${quote}</dd></div>
+                    ${us ? `<div><dt class="text-slate-600">평균 매입가 (USD)</dt><dd class="num font-bold">${Number.isFinite(row.avgPriceUsd) && row.avgPriceUsd > 0 ? (row.avgPriceUsdEstimated ? '약 ' : '') + row.avgPriceUsd.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }) : '미확인'}</dd></div>` : ''}
                     <div><dt class="text-slate-600">매입금액</dt><dd class="num font-bold">${cost > 0 ? fmtWon(cost) : '미확인'}</dd></div>
                     <div><dt class="text-slate-600">평가액</dt><dd class="num font-bold">${stats ? fmtWon(stats.value) : '조회 대기'}</dd></div>
                   </dl>
