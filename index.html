@@ -719,6 +719,9 @@
       let meritzLiveInFlight = false;
       let meritzManualInFlight = false;
       let meritzRefreshGeneration = 0;
+      let brokerOrderSnapshots = {};
+      let brokerOrdersLoading = false;
+      let brokerOrdersFilter = 'all';
       let namuhBalance = null;
       let namuhNextRefresh = 0;
       let namuhLoading = false;
@@ -747,6 +750,7 @@
               sharedMeritzSnapshot = null;
               sharedMeritzCheckedAt = 0;
               meritzRefreshGeneration++;
+              brokerOrderSnapshots = {};
               meritzLiveAccount = null;
               namuhBalance = null;
               namuhNextRefresh = 0;
@@ -3564,8 +3568,6 @@
           </section>
 
           <!-- Realized P&L Performance Report Hero (matching screenshot) -->
-          ${renderBrokerHoldings(holdings)}
-
           <section class="navy-hero stock-report desktop-column desktop-pair p-5 text-white">
             <div class="flex items-center justify-between text-xs text-blue-200">
               <span class="font-bold text-white">매매 성과 리포트</span>
@@ -3594,6 +3596,10 @@
               <div class="mt-1">첫 기록 ${displayText(firstMeritzDate)} · 국내·미국주식</div>
             </div>` : ''}
           </section>
+
+          ${renderBrokerOrders()}
+
+          ${renderBrokerHoldings(holdings)}
 
           ${renderManualInvestments()}
 
@@ -3626,6 +3632,81 @@
           ${reportSubHtml}
 
         `;
+      }
+
+      const ORDER_BROKERS = [
+        { id: 'meritz', name: '메리츠증권', url: DEFAULT_MERITZ_URL },
+        { id: 'namuh', name: '나무증권', url: DEFAULT_SUPABASE_URL + '/functions/v1/namuh-read' },
+      ];
+
+      async function refreshBrokerOrders() {
+        if (samplePreview || brokerOrdersLoading || !canRefreshLiveMeritz() || state.activeTab !== 'stocks') return;
+        const generation = meritzRefreshGeneration;
+        brokerOrdersLoading = true;
+        render();
+        try {
+          const cfg = getSupaConfig();
+          const token = await getBudgetAccessToken(cfg);
+          if (generation !== meritzRefreshGeneration) return;
+          if (!token) {
+            brokerOrderSnapshots = Object.fromEntries(ORDER_BROKERS.map(broker => [broker.id, { error: '가계부 로그인 후 조회할 수 있습니다.' }]));
+            return;
+          }
+          const results = await Promise.all(ORDER_BROKERS.map(async broker => {
+            try {
+              const response = await fetch(broker.url, {
+                method: 'POST', headers: { Authorization: 'Bearer ' + token, apikey: cfg.anonKey, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode: 'orders' }), redirect: 'error', signal: AbortSignal.timeout(30000),
+              });
+              const data = await response.json();
+              if (!response.ok || !data.ok || !Array.isArray(data.orders)) throw new Error('조회 실패');
+              return [broker.id, data];
+            } catch {
+              return [broker.id, { ...brokerOrderSnapshots[broker.id], error: '새 주문 내역을 불러오지 못했습니다.' }];
+            }
+          }));
+          if (generation === meritzRefreshGeneration) brokerOrderSnapshots = Object.fromEntries(results);
+        } finally {
+          brokerOrdersLoading = false;
+          if (generation === meritzRefreshGeneration && state.activeTab === 'stocks') render();
+        }
+      }
+
+      function renderBrokerOrders() {
+        if (samplePreview) return '';
+        const quantity = value => Number.isFinite(value) ? value.toLocaleString('ko-KR') + '주' : '—';
+        const price = value => Number.isFinite(value) && value > 0 ? formatForeignCash('USD', value) : '—';
+        const date = value => /^\d{8}$/.test(value || '') ? value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1.$2.$3') : '';
+        return `<section class="card p-5 space-y-3" aria-label="미국주식 주문·체결">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold">미국주식 주문·체결</h3>
+            <button type="button" data-action="refresh-broker-orders" ${brokerOrdersLoading ? 'disabled' : ''} class="rounded-lg border px-3 py-2 text-xs font-semibold">${brokerOrdersLoading ? '조회 중…' : '당일 주문 불러오기'}</button>
+          </div>
+          <div class="flex flex-wrap gap-2" aria-label="증권사 선택">
+            ${[{ id: 'all', name: '전체' }, ...ORDER_BROKERS].map(broker => `<button type="button" data-order-broker="${broker.id}" aria-pressed="${brokerOrdersFilter === broker.id}" class="rounded-full px-3 py-1 text-xs ${brokerOrdersFilter === broker.id ? 'bg-slate-900 text-white' : 'bg-slate-100'}">${broker.name}</button>`).join('')}
+          </div>
+          ${ORDER_BROKERS.filter(broker => brokerOrdersFilter === 'all' || brokerOrdersFilter === broker.id).map(broker => {
+            const data = brokerOrderSnapshots[broker.id];
+            const rows = [...(data?.orders || [])].sort((a,b) => (b.sequence || 0) - (a.sequence || 0));
+            const note = data?.error || (data?.failures ? '일부 계좌 조회 실패' : '');
+            return `<div class="rounded-xl border border-slate-200 px-3 py-2">
+              <div class="flex flex-wrap justify-between gap-2 text-xs"><strong>${broker.name}</strong>
+                <span class="text-slate-500">${data?.checkedAt ? displayText((date(data.date) ? date(data.date) + ' · ' : '') + '조회 ' + displayMeritzSyncTime(data.checkedAt)) : ''}</span></div>
+              ${note ? `<p class="mt-1 text-xs text-amber-700">${displayText(note)}</p>` : ''}
+              ${!rows.length && !note ? `<p class="py-2 text-xs text-slate-500">${data?.checkedAt ? '조회된 미국주식 주문이 없습니다.' : '불러오기 대기'}</p>` : ''}
+              ${rows.map(row => `<div class="mt-2 flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
+                <div class="min-w-0 break-words"><strong>${displayText(row.name || row.ticker)}</strong> · ${displayText(row.ticker)}
+                  <span class="font-semibold ${row.side === '매수' ? 'text-rose-700' : 'text-blue-700'}">${displayText(row.side)}</span>
+                  <div class="mt-1 text-slate-500">${row.account ? '계좌 ' + Number(row.account) + ' · ' : ''}${displayText([date(row.date), row.time].filter(Boolean).join(' '))}</div>
+                </div>
+                <div class="text-right"><strong>${displayText(row.status)}</strong>
+                  <div class="mt-1 num">주문 ${quantity(row.quantity)} · ${price(row.price)}</div>
+                  <div class="num text-slate-600">체결 ${quantity(row.filled)} · ${price(row.fillPrice)}　잔량 ${quantity(row.remaining)}</div>
+                </div>
+              </div>`).join('')}
+            </div>`;
+          }).join('')}
+        </section>`;
       }
 
       function holdingsReturn(holdings) {
@@ -4226,6 +4307,13 @@
         }
         else if (target.dataset.action === 'add-holding') {
           openAddHoldingModal();
+        }
+        else if (target.dataset.action === 'refresh-broker-orders') {
+          void refreshBrokerOrders();
+        }
+        else if (target.dataset.orderBroker) {
+          brokerOrdersFilter = target.dataset.orderBroker;
+          render();
         }
         else if (target.dataset.action === 'refresh-namuh') {
           meritzNextRefresh = 0;
