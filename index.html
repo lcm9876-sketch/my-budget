@@ -3235,20 +3235,28 @@
         }
       }
 
-      async function refreshLiveMeritzReport() {
-        if (!canRefreshMeritzReport() || !navigator.onLine || meritzReportInFlight
-          || meritzManualInFlight || Date.now() < meritzReportNextRefresh) return;
+      async function refreshLiveMeritzReport(force = false) {
+        if (!canRefreshMeritzReport() || meritzReportInFlight || meritzManualInFlight
+          || (!force && Date.now() < meritzReportNextRefresh)) return;
+        if (!navigator.onLine) {
+          if (force) showToast('인터넷에 연결한 뒤 실현손익을 새로고침해 주세요.');
+          return;
+        }
         meritzReportInFlight = true;
         const generation = meritzRefreshGeneration;
         try {
           const cfg = getSupaConfig();
           const token = await getBudgetAccessToken(cfg);
-          if (!token || generation !== meritzRefreshGeneration || !canRefreshMeritzReport()) return;
+          if (generation !== meritzRefreshGeneration || !canRefreshMeritzReport()) return;
+          if (!token) {
+            if (force) openBudgetLoginModal();
+            return;
+          }
           meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
           await refreshSharedMeritz(true);
           if (generation !== meritzRefreshGeneration || !canRefreshMeritzReport()) return;
           const lastReport = Date.parse(sharedMeritzSnapshot?.account?.reportCheckedAt);
-          if (Number.isFinite(lastReport) && lastReport + MERITZ_REPORT_REFRESH_MS > Date.now()) {
+          if (!force && Number.isFinite(lastReport) && lastReport + MERITZ_REPORT_REFRESH_MS > Date.now()) {
             meritzReportNextRefresh = lastReport + MERITZ_REPORT_REFRESH_MS;
             return;
           }
@@ -3265,7 +3273,9 @@
           if (!response.ok) throw new Error('Meritz report unavailable');
           const result = await response.json();
           if (generation !== meritzRefreshGeneration) return;
-          if (result?.mode !== 'report' || !result.cloudSaved || !await refreshSharedMeritz(true)) {
+          if (result?.mode !== 'report' || !result.cloudSaved || !Number.isFinite(Date.parse(result.sourceAt))
+            || !await refreshSharedMeritz(true)
+            || meritzTimestamp(sharedMeritzSnapshot?.account?.reportCheckedAt) < Date.parse(result.sourceAt)) {
             throw new Error('Meritz report could not be refreshed');
           }
           if (generation === meritzRefreshGeneration) meritzReportStatus = '';
@@ -3427,6 +3437,10 @@
         const reportCheckedAt = liveReport?.reportCheckedAt;
         const reportWarnings = Array.isArray(liveReport?.reportWarnings) ? liveReport.reportWarnings : [];
         const usPeriod = state.meritzUsProfitPeriods?.[year];
+        const latestDetail = liveReport?.usPeriodDetail;
+        const hasNewerDetail = latestDetail?.from === year + '-01-01'
+          && typeof latestDetail.to === 'string' && latestDetail.to > (usPeriod?.to || '')
+          && Number.isSafeInteger(latestDetail.gain);
         const hasUsPeriodTotal = Number.isFinite(usPeriod?.realized);
         const hasUsDetailTotal = Number.isFinite(usPeriod?.detailTotal);
         const usPeriodGap = hasUsPeriodTotal && hasUsDetailTotal ? usPeriod.realized - usPeriod.detailTotal : null;
@@ -3655,7 +3669,10 @@
                 ${reportYears.map(option => `<option value="${option}" ${option === year ? 'selected' : ''}>${option}년</option>`).join('')}
               </select>
             </div>
-            <p class="text-xs text-blue-200">${displayText(meritzReportStatus || (reportCheckedAt ? `올해 내역 확인 · ${displayMeritzSyncTime(reportCheckedAt)}` : '올해 체결·실현손익은 화면을 열면 자동 갱신됩니다.'))}</p>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p role="status" class="text-xs text-blue-200">${displayText(meritzReportStatus || (reportCheckedAt ? `올해 리포트 확인 · ${displayMeritzSyncTime(reportCheckedAt)}` : '올해 체결·실현손익은 화면을 열면 자동 갱신됩니다.'))}</p>
+              <button type="button" data-action="refresh-meritz-report" ${meritzReportInFlight || meritzManualInFlight ? 'disabled' : ''} class="rounded-lg border border-white/40 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">올해 실현손익 새로고침</button>
+            </div>
             ${reportWarnings.map(warning => `<p class="text-xs text-amber-200">${displayText(warning)}</p>`).join('')}
             <div class="mt-3 flex items-center justify-between gap-2 text-xs text-blue-200">
               <span>${year}년 ${scope === 'meritz' ? '메리츠 실현손익' : '가계부 거래기록 합계'}</span>
@@ -3690,6 +3707,7 @@
               <h4 class="text-sm font-bold text-slate-900">메리츠 미국주식 기간별 손익</h4>
               ${usPeriod ? `<p class="mt-1 text-xs text-slate-600">${displayText(usPeriod.from)} ~ ${displayText(usPeriod.to)} · 원화</p>` : ''}
             </div>
+            ${hasNewerDetail ? `<p class="rounded-lg bg-blue-50 p-2.5 text-xs text-blue-900">최신 상세 거래 합계 <strong>${fmtSignedWon(latestDetail.gain)}</strong> · ${displayText(latestDetail.from)} ~ ${displayText(latestDetail.to)}<br>메리츠 기간 합계와 대조 대기</p>` : ''}
             ${usPeriod ? `
               <dl class="grid grid-cols-2 gap-3 text-xs text-slate-600">
                 <div><dt>API 기간별 실현손익</dt><dd class="mt-0.5 font-bold text-slate-900 num">${verifiedUsPeriod ? fmtSignedWon(usPeriod.realized) : '대조 필요'}</dd></div>
@@ -4380,6 +4398,7 @@
         else if (target.dataset.action === 'prev-year') { state.selectedYear -= 1; saveViewState(); render(); }
         else if (target.dataset.action === 'next-year') { state.selectedYear += 1; saveViewState(); render(); }
         else if (target.dataset.action === 'restore-budget-from-screen') void restoreBudgetFromScreen();
+        else if (target.dataset.action === 'refresh-meritz-report') void refreshLiveMeritzReport(true);
         else if (target.dataset.action === 'latest-budget-month') {
           const latest = latestBudgetMonth();
           if (!latest) return;
