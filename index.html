@@ -3352,6 +3352,7 @@
         return {
           ...holding, quoteUsd: quote.priceUsd, quoteAt: quote.checkedAt,
           quoteSession: quote.session, quoteWon: quote.priceWon,
+          dayChangeUsd: quote.dayChangeUsd, dayChangePct: quote.dayChangePct,
           ...(quote.priceWon > 0 ? { currentPrice: quote.priceWon, valueWon: Math.round(quote.priceWon * holding.qty) } : {}),
         };
       }
@@ -3885,6 +3886,10 @@
                 const stats = holdingsReturn([row]);
                 const us = usQuoteSymbol(row);
                 const cost = holdingCost(row);
+                const dayChange = [
+                  Number.isFinite(row.dayChangeUsd) ? (row.dayChangeUsd < 0 ? '−' : row.dayChangeUsd > 0 ? '+' : '') + formatForeignCash('USD', Math.abs(row.dayChangeUsd)) : '',
+                  Number.isFinite(row.dayChangePct) ? returnPercent(row.dayChangePct) : '',
+                ].filter(Boolean).join(' · ');
                 const quote = row.quoteUsd > 0
                   ? formatForeignCash('USD', row.quoteUsd)
                   : us ? '조회 대기'
@@ -3904,7 +3909,13 @@
                     </div>
                   </div>
                   <dl class="mt-2 grid grid-cols-2 gap-x-2 gap-y-2 rounded-lg bg-slate-50 px-2.5 py-2 text-xs ${us ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}">
-                    <div><dt class="text-slate-600">현재가</dt><dd class="num font-bold">${quote}</dd></div>
+                    <div>
+                      <dt class="text-slate-600">현재가</dt><dd class="num font-bold">${quote}</dd>
+                      ${us ? `<dd class="mt-1 text-xs">
+                        <span class="block text-slate-600">전일 대비</span>
+                        <span class="num font-bold ${returnColor(row.dayChangeUsd ?? row.dayChangePct)}">${dayChange || '조회 대기'}</span>
+                      </dd>` : ''}
+                    </div>
                     ${us ? `<div><dt class="text-slate-600">평균 매입가 (USD)</dt><dd class="num font-bold">${Number.isFinite(row.avgPriceUsd) && row.avgPriceUsd > 0 ? (row.avgPriceUsdEstimated ? '약 ' : '') + row.avgPriceUsd.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 4 }) : '미확인'}</dd></div>` : ''}
                     <div><dt class="text-slate-600">매입금액</dt><dd class="num font-bold">${cost > 0 ? fmtWon(cost) : '미확인'}</dd></div>
                     <div><dt class="text-slate-600">평가액</dt><dd class="num font-bold">${stats ? fmtWon(stats.value) : '조회 대기'}</dd></div>
