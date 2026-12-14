@@ -3287,6 +3287,62 @@
         }
       }
 
+      let nhProfit = {};
+      async function refreshNhProfit(force = false) {
+        if (samplePreview || state.activeTab !== 'stocks' || !canRefreshLiveMeritz() || !navigator.onLine) return;
+        const year = stockReportYear();
+        const generation = meritzRefreshGeneration;
+        if (nhProfit.generation === generation && nhProfit.year === year &&
+          (nhProfit.loading || (!force && nhProfit.retry > Date.now()))) return;
+        const pending = nhProfit = {year, generation, loading:true};
+        render();
+        try {
+          const cfg = getSupaConfig();
+          const token = await getBudgetAccessToken(cfg);
+          if (!token) throw Error('로그인 필요');
+          if (generation !== meritzRefreshGeneration || pending !== nhProfit) return;
+          const response = await fetch(DEFAULT_SUPABASE_URL + '/functions/v1/namuh-read', {
+            method:'POST', headers:{ Authorization:'Bearer '+token, apikey:cfg.anonKey, 'Content-Type':'application/json' },
+            body:JSON.stringify({mode:'profit',year}), signal:AbortSignal.timeout(45000), redirect:'error'
+          });
+          const result = await response.json();
+          if (!response.ok || !result.ok || result.from !== year+'0101' || !Number.isSafeInteger(result.gain)
+              || !String(result.to).startsWith(year)) throw Error(result.reason || '응답 확인 필요');
+          pending.data = result;
+        } catch (e) {
+          pending.error = String(e.message || '연결 오류').slice(0,40);
+        } finally {
+          pending.loading = false;
+          pending.retry = Date.now() + 300000;
+          if (pending === nhProfit && generation === meritzRefreshGeneration && state.activeTab === 'stocks') render();
+        }
+      }
+
+      function combinedUsProfit(year) {
+        const m = currentMeritzForeignTaxReference(year);
+        const meritz = m?.to && !m.tradeDate && Number.isSafeInteger(m.gain) ? m : null;
+        const item = nhProfit.year === year && nhProfit.generation === meritzRefreshGeneration ? nhProfit : {};
+        const nh = item.data;
+        const end = nh && nh.to.slice(0,4)+'-'+nh.to.slice(4,6)+'-'+nh.to.slice(6);
+        const match = nh && meritz && meritz.to === end;
+        const detail = meritz && meritz.label.includes('상세 거래 합계');
+        return `<div class="mt-3 rounded-xl bg-white/10 p-3 text-xs text-blue-100">
+          <div class="flex justify-between items-center gap-2">
+            <strong>${year}년 미국주식 통합 실현손익 · 원화</strong>
+            <button data-action="nh-profit" type="button" class="shrink-0 rounded-lg border border-white/40 p-2" ${item.loading?'disabled':''}>나무 갱신</button>
+          </div>
+          <div class="my-2 font-bold text-xl text-white num" role="status">${match ? fmtSignedWon(meritz.gain + nh.gain) : item.loading ? '나무 조회 중…' : '합산 대기'}</div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>메리츠${detail?' · 상세 합계':''}<br><b class="text-white num">${meritz?fmtSignedWon(meritz.gain):'기간 확인 필요'}</b><br>${displayText(meritz?.to || '')}</div>
+            <div>나무 · 1번 제외<br><b class="text-white num">${nh?fmtSignedWon(nh.gain):'조회 대기'}</b><br>${displayText(end || '')}</div>
+          </div>
+          <p class="mt-2 leading-relaxed">${match?'1월 1일부터 각 증권사 원화 기준 · 아래 거래기록과 별도 표시':'같은 연도 1월 1일부터 종료일이 같은 자료만 합산합니다.'}
+          ${detail?'메리츠 기간 합계와 대조 전입니다.':''}</p>
+          ${item.error?`<p class="text-amber-200">나무 조회 실패 · ${displayText(item.error)}</p>`:''}
+          ${nh?`<p class="mt-1">나무 확인 · ${displayMeritzSyncTime(nh.checkedAt)}</p>`:''}
+        </div>`;
+      }
+
       async function refreshNamuh(force = false) {
         if (samplePreview || !canRefreshLiveMeritz() || !navigator.onLine
           || namuhLoading || (!force && Date.now() < namuhNextRefresh)) return;
@@ -3674,6 +3730,7 @@
               <p role="status" class="text-xs text-blue-200">${displayText(meritzReportStatus || (reportCheckedAt ? `올해 리포트 확인 · ${displayMeritzSyncTime(reportCheckedAt)}` : '올해 체결·실현손익은 화면을 열면 자동 갱신됩니다.'))}</p>
               <button type="button" data-action="refresh-meritz-report" ${meritzReportInFlight || meritzManualInFlight ? 'disabled' : ''} class="rounded-lg border border-white/40 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">올해 실현손익 새로고침</button>
             </div>
+            ${combinedUsProfit(year)}
             ${reportWarnings.map(warning => `<p class="text-xs text-amber-200">${displayText(warning)}</p>`).join('')}
             <div class="mt-3 flex items-center justify-between gap-2 text-xs text-blue-200">
               <span>${year}년 ${scope === 'meritz' ? '메리츠 실현손익' : '가계부 거래기록 합계'}</span>
@@ -4409,7 +4466,8 @@
         else if (target.dataset.action === 'prev-year') { state.selectedYear -= 1; saveViewState(); render(); }
         else if (target.dataset.action === 'next-year') { state.selectedYear += 1; saveViewState(); render(); }
         else if (target.dataset.action === 'restore-budget-from-screen') void restoreBudgetFromScreen();
-        else if (target.dataset.action === 'refresh-meritz-report') void refreshLiveMeritzReport(true);
+        else if (target.dataset.action === 'nh-profit') void refreshNhProfit(true);
+        else if (target.dataset.action === 'refresh-meritz-report') { void refreshLiveMeritzReport(true); void refreshNhProfit(true); }
         else if (target.dataset.action === 'latest-budget-month') {
           const latest = latestBudgetMonth();
           if (!latest) return;
@@ -4874,7 +4932,7 @@
 
       const jsonImportInput = document.getElementById('json-import-input');
       document.addEventListener('change', event => {
-        if (event.target.id === 'stock-report-year') state.stockReportYear = Number(event.target.value);
+        if (event.target.id === 'stock-report-year') { state.stockReportYear = Number(event.target.value); void refreshNhProfit(); }
         else if (event.target.id === 'stock-report-scope') state.stockReportScope = event.target.value;
         else return;
         saveState(true);
@@ -6276,7 +6334,7 @@
       document.addEventListener('click', event => {
         if (event.target.closest('[data-tab="goal"]')) void syncGoalSavings();
         if (!event.target.closest('[data-tab="stocks"], [data-tab="goal"], [data-tab="tax"]')) return;
-        if (state.activeTab === 'stocks') void refreshBrokerOrders();
+        if (state.activeTab === 'stocks') { void refreshBrokerOrders(); void refreshNhProfit(); }
         void refreshSharedMeritz();
         void refreshLiveMeritz();
         void refreshManualQuotes();
@@ -6289,6 +6347,8 @@
       void refreshNamuh();
       void refreshBrokerOrders();
       setInterval(() => void refreshBrokerOrders(), 15000);
+      void refreshNhProfit();
+      setInterval(() => void refreshNhProfit(), 15000);
       setInterval(refreshNamuh, 5000);
       setInterval(refreshMeritzQuotes, 5000);
       setInterval(refreshManualQuotes, 5000);
