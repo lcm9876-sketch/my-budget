@@ -770,6 +770,7 @@
           budgetAuthClient = window.supabase.createClient(DEFAULT_SUPABASE_URL, cfg.anonKey);
           budgetAuthClient.auth.onAuthStateChange((event, session) => {
             if (event === 'SIGNED_OUT') {
+              document.getElementById('salary-dialog')?.close();
               budgetEditRevision++;
               clearTimeout(autoSyncTimer);
               budgetCloudNextCheck = 0;
@@ -2326,6 +2327,201 @@
           </section>`;
       }
 
+      // Monthly payroll stays in the user's existing tax backup. Images never leave this browser.
+      let payYear = Math.max(2027, Number(seoulTime().slice(0,4)));
+      const payLabels = {basic:'기본급',ot:'기본 OT',gross:'급여총액',free:'포함된 비과세액',tax:'소득세',local:'지방소득세(주민세)',health:'건강보험',care:'장기요양보험',national:'국민연금',job:'고용보험',other:'기타 공제·정산(환급은 음수)',total:'공제총액'};
+      const payKeys = Object.keys(payLabels);
+      const payOptions = {extra:'추가 예상 과세 상여',extraTax:'상여 예상 소득세',extraLocal:'상여 예상 지방세',deduct:'기타 소득공제액',credits:'기타 세액공제액(국세)',pension:'연금저축 납입액',irp:'IRP·DC 본인 추가 납입액',percent:'감면 대상 급여 비율(%)'};
+      const payData = () => state.tax.payroll?.[payYear] || {months:{},options:{}};
+      const payButton = 'rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-blue-800';
+      function forecastPay(rows, opt, year) {
+        const n=rows.length;
+        const sum=k=>rows.reduce((s,r)=>s+r[k],0);
+        const factor=opt.actual?1:12/n;
+        const annual=(...keys)=>Math.round(keys.reduce((s,k)=>s+sum(k),0)*factor);
+        const gross=Math.round((sum('gross')-sum('free'))*factor)+(opt.extra||0);
+        const paid=annual('tax')+(opt.extraTax||0), local=annual('local')+(opt.extraLocal||0);
+        const ledger=budgetCardSpend(state.transactions,year,state.tax.cardAccounts);
+        const card=computeTaxEstimates({...ledger.totals,annualSalary:gross}).cardDeduction;
+        const sme={category:opt.category,eligiblePercent:opt.percent??100};
+        const estimate=(standardCredit,pension=opt.pension||0,irp=opt.irp||0)=>estimateTaxSettlement({
+          gross,paid,pension,irp,standardCredit,applySme:!!opt.category,
+          otherDeductions:annual('national')+(standardCredit?0:annual('health','care','job')+(opt.deduct||0)),
+          otherCredits:standardCredit?0:(opt.credits||0)
+        },card,sme);
+        const normal=estimate(false), standard=estimate(true);
+        if(!normal||!standard)return null;
+        const best=normal.determined<=standard.determined?normal:standard;
+        const finalLocal=Math.floor(best.determined/100)*10;
+        const refund=best.refund+local-finalLocal;
+        const base=Math.min(9000000,Math.min(6000000,opt.pension||0)+(opt.irp||0));
+        const extra=Math.min(1000000,9000000-base);
+        const after=Math.min(...[false,true].map(s=>estimate(s,opt.pension||0,(opt.irp||0)+extra).determined));
+        const saved=t=>Math.max(0,best.determined-t+finalLocal-Math.floor(t/100)*10);
+        return {gross,paid,local,refund,finalLocal,best,standard:best===standard,card,unmatched:ledger.unmatched,
+          donation:Math.min(100000,saved(Math.max(0,best.determined-90909))),extra,save:saved(after),
+          net:sum('gross')-sum('total'),withheld:sum('tax')+sum('local'),insurance:sum('national')+sum('health')+sum('care')+sum('job')};
+      }
+      function payPanel(){
+        const {months,options:o}=payData(), keys=Object.keys(months).filter(k=>/^(0[1-9]|1[012])$/.test(k)).sort(), n=keys.length;
+        const f=n?forecastPay(keys.map(k=>months[k]),o,payYear):null;
+        const line=(label,value)=>`<div class="flex justify-between gap-2 py-1"><span>${label}</span><strong class="num">${fmtWon(value)}</strong></div>`;
+        return `<section class="card p-4 sm:p-5 space-y-4 text-slate-800" id="pay-panel">
+          <div class="flex justify-between items-center"><h3 class="font-bold">월급과 연말정산</h3>
+          <select aria-label="급여 귀속 연도" id="pay-year" class="border rounded-lg bg-white p-2 text-sm">${Array.from({length:Math.max(2027,Number(seoulTime().slice(0,4))+1)-2025},(_,i)=>2026+i).map(y=>`<option ${payYear===y?'selected':''}>${y}</option>`).join('')}</select></div>
+          <div class="rounded-2xl bg-slate-900 text-white p-4">
+          <p class="text-xs text-blue-200">${payYear}년 귀속 · ${n}개월 등록 · ${o.actual?'등록분 기준':'연간 예상'}</p>
+          <p class="mt-2 text-sm">${f?(f.refund<0?'예상 추가 납부액':'예상 환급액')+' · 지방세 포함':'급여명세서를 등록하면 환급액을 계산합니다'}</p>
+          ${f?`<div class="dashboard-metric mt-1">${fmtWon(Math.abs(f.refund))}</div>
+          <div class="mt-3 text-xs text-blue-100 border-t border-white/20 pt-2">${line('비과세 제외 총급여',f.gross)}${line('기납부 소득세 + 지방세',f.paid+f.local)}${line('예상 결정세액 + 지방세',f.best.determined+f.finalLocal)}</div>`:''}
+          </div>
+          <div class="flex flex-wrap gap-2"><button type="button" data-pay="add" class="flex-1 rounded-xl bg-blue-600 text-white text-sm font-bold py-3 px-3">＋ 명세서 등록</button>
+          <button type="button" data-pay="options" class="${payButton}">감면·공제 설정</button></div>
+          <p class="text-xs leading-relaxed text-slate-500">${o.category?SME_TAX_RELIEF[o.category]?.label+' 감면 적용 · '+Number(o.percent)+'% 대상':'중소기업 감면 미적용 · 해당 연도의 감면 여부를 설정하세요.'}
+          ${o.actual?'등록한 급여만 반영합니다.':'등록한 달의 평균 급여·세금·보험료를 12개월로 환산합니다. 일회성 상여가 있으면 과대 추정될 수 있어요.'}
+          가계부 카드 지출은 입력된 금액만 반영합니다. 2026년 계산식 기반 추정으로 실제 정산과 다를 수 있습니다.</p>
+          ${f?`<div class="text-xs rounded-xl bg-slate-50 p-3">${line('등록분 실수령액',f.net)}${line('납부한 소득세 + 지방세',f.withheld)}${line('본인 부담 보험료',f.insurance)}
+          <hr class="my-2">${line('카드 소득공제 추정',f.card)}${line('중소기업 감면 추정',f.best.relief)}${line('연금계좌 세액공제 산출액',f.best.pensionCredit)}
+          <p class="mt-1 text-slate-500">${f.standard?'표준세액공제 선택':'건강·요양·고용보험료 등 개별 공제 선택'} · 결제수단 미분류 ${f.unmatched}건 제외</p>
+          <hr class="my-2"><b>추가 지출 시 예상 세금 감소액 · 각각 비교</b>
+          ${line('고향사랑기부 10만 원',f.donation)}${line('IRP '+fmtWon(f.extra)+' 추가',f.save)}
+          <p class="text-slate-500 mt-1">기존 고향사랑기부가 없다고 가정합니다. 지방세는 소득세의 약 10%로 계산합니다.</p></div>`:''}
+          ${keys.map(k=>`<button type="button" data-pay="${k}" class="w-full flex justify-between items-center border-t pt-3 text-sm"><b>${Number(k)}월</b><span>실수령 ${fmtWon(months[k].gross-months[k].total)} · 수정</span></button>`).join('')}
+          </section>`;
+      }
+      // Digit shapes for the 27-row, four-column statement. Compare a 5x7 grid per digit.
+      async function readPayImage(file) {
+        const img=await createImageBitmap(file);
+        const canvas=document.createElement('canvas');
+        canvas.width=551; canvas.height=540;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='white';ctx.fillRect(0,0,551,540);
+        ctx.drawImage(img,0,0,551,540);img.close();
+        const px=ctx.getImageData(0,0,551,540).data;
+        const dark=(x,y)=>255-px[(y*551+x)*4+1];
+        for(const y of [40,60,80,140,180,520]){
+          let hits=0;
+          for(let x=0;x<548;x++)if(Math.max(dark(x,y-1),dark(x,y))>40)hits++;
+          if(hits<390)throw Error('시급부터 공제총액까지 표만 남도록 잘라 주세요.');
+        }
+        const digits={"0": ["02430120122100320002210031201203431", "02440120132100320002210031201203430", "02440120132100320002210031201203430", "02440120132100320002210031201203430", "02440120132100320002210031201203430", "02440120132100320002210031201203430", "03330230323101331013310133203213430", "03330230323201331013310133203213330", "03430210213001220012300123102114420", "13430320323102331023310233213213420", "13431320323202331023310233203213331"], "1": ["00210032100021000210002100021000210", "00210032200012000220002200022000220", "00210032200022000220002100021200220", "00220032200012000120001200012000120", "00220032200012000120001200012000120", "00220032200012000120001200012000120", "00300123000030000300003000030000300", "00300233000030000300003000030200300", "01230033300023010130001300023000130"], "2": ["02332020130001300132013200310014443", "02431010130001200130012001200024443", "13420100210002100220031002100044441", "24410101300012001300120002000044431"], "3": ["02430010120002102430000121101303430", "02430010120002102430000121101303430", "02440010120002102430000121101303430", "02440010120002102430000122101303430", "02442000130001300332000030000303332", "13420100300003004410000212002114420", "13420100300003004410000212002114420", "13420100300003014410000202002114420", "23331001320013103420000320013223331", "24320001310013113421101320003234320"], "4": ["00030002300122002020210204444400020", "00031001210022102011110213444400021", "00031001210022102021210213444400021", "00130002200212012020200204444300020", "00130002200212012020200204444300020", "00130002200212012020300204444300020", "00231013311323131131333330013100131"], "5": ["03441020000300014430000121102203430", "03442030000300004441000120101303431", "13431220002200124431000322003213320"], "6": ["01440140004000043440400043101304440"], "7": ["24443000130003200130002200031001310", "24444000120002000120002000020001200", "24444000120002000120002100020001200", "24444000120002000120002100030001200", "24444000230013100230003200131002300", "34442000210012000200002000210002000", "34442000210012000300012000210202000", "44442000200012000200012000210002000", "44442000210012000210012000210002000"], "8": ["02431030130301202441120021200302442", "13420210212102104420310123001214431"], "9": ["02441120131200303433000031102203430", "03430220122101303433000021102203420"]};
+        function cell(y,x){
+          let result='';
+          for(let i=0;i<10;i++){
+            const r=x-(y===520?Math.round(i*5.15+2.3*Math.floor(i/3)):5*i+Math.floor(i/3));
+            const glyph=Array.from({length:35},(_,j)=>dark(r-5+j%5,y+7+Math.floor(j/5))/64);
+            if(glyph.reduce((a,b)=>a+b,0)<13)break;
+            let best=Infinity, digit='';
+            for(const [d,variants] of Object.entries(digits)){
+              for(const v of variants){
+                const err=glyph.reduce((sum,val,j)=>sum+(val-Number(v[j]))**2,0);
+                if(err<best){best=err;digit=d}
+              }
+            }
+            if(best>95)return '';
+            result=digit+result;
+          }
+          return result?Number(result):0;
+        }
+        const values={basic:cell(60,273),ot:cell(80,273),gross:cell(520,273),total:cell(520,548)};
+        ['tax','local','health','care','national','job'].forEach((k,i)=>values[k]=cell(60+20*i,548));
+        return values;
+      }
+
+      function editPayroll(key){
+        const settings=key==='options', old=payData(), original=JSON.stringify(old);
+        const value=settings?old.options:old.months[key]||{};
+        const idFor=k=>'payroll_'+payYear+'_'+k;
+        const dialog=document.createElement('dialog');dialog.id='salary-dialog';
+        dialog.className='rounded-2xl p-0 w-[94vw] max-w-lg text-slate-900';
+        dialog.style.cssText='width:min(94vw,510px);max-height:90dvh;margin:auto;overflow:auto';
+        const fields=settings?payOptions:payLabels;
+        const inputClass='block w-full min-w-0 mt-1 border border-slate-300 rounded-lg p-2 text-base bg-white';
+        const numbers=Object.entries(fields).map(([k,label])=>`<label class="text-xs min-w-0">${label}
+          <input type="number" name="${k}" class="${inputClass}" min="${k==='other'?-100000000:0}" max="${k==='percent'?100:10000000000}" step="${k==='percent'?0.01:1}" required inputmode="${k==='other'?'text':'numeric'}" value="${Number.isFinite(value[k])?value[k]:k==='percent'?100:settings||['basic','ot','free','other'].includes(k)?0:''}"></label>`).join('');
+        dialog.innerHTML=`<form autocomplete="off" class="p-5 space-y-4">
+          <div class="flex items-center justify-between"><h3 class="font-bold text-lg">${payYear}년 ${settings?'감면·공제 설정':'급여명세서'}</h3><button type="button" data-close class="${payButton}">닫기</button></div>
+          ${settings?`<label class="block text-sm">중소기업 취업자 소득세 감면<select class="${inputClass}" name="category"><option value="">미적용</option>${Object.entries(SME_TAX_RELIEF).map(([k,r])=>`<option value="${k}" ${value.category===k?'selected':''}>${r.label} · ${r.rate}%</option>`).join('')}</select></label>
+          <label class="block text-sm"><input name="actual" type="checkbox" ${value.actual?'checked':''}> 12개월 환산 없이 등록분과 추가 예상 상여만 계산</label>
+          <p class="text-xs text-slate-600">연간 금액을 원으로 입력하세요. 이미 반영된 급여·보험료·카드·연금은 중복 입력하지 마세요. 기타 공제에는 주택청약 등 소득공제액과 의료비 등 세액공제액을 구분해 넣으세요.</p>`:`
+          <div class="grid grid-cols-2 gap-3"><label class="text-xs">귀속월<select name="month" required class="${inputClass}" ${key!=='add'?'disabled':''}><option value="">선택</option>${Array.from({length:12},(_,i)=>String(i+1).padStart(2,'0')).map(k=>`<option ${k===key?'selected':''} value="${k}" ${old.months[k]&&k!==key?'disabled':''}>${Number(k)}월${old.months[k]?' · 등록됨':''}</option>`).join('')}</select></label>
+          <label class="text-xs min-w-0">입금일<input class="${inputClass}" type="date" required name="date" value="${/^\d{4}-\d{2}-\d{2}$/.test(value.date)?value.date:''}"></label></div>
+          <label class="block text-xs bg-blue-50 rounded-xl p-3">명세서 사진 선택 · 기기에서 숫자 읽기<input class="block mt-2 w-full" type="file" accept="image/*" name="photo"></label>
+          <p class="text-xs text-slate-600">시급부터 급여·공제총액까지 4열 표만 잘라 올리세요. 사진은 저장하지 않습니다. 입력값은 가계부와 함께 저장·백업됩니다. 비과세·기타 공제는 직접 입력하세요. 같은 달 상여는 월 합계로 수정하세요.</p>
+          <img hidden alt="등록할 명세서" class="w-full"><p role="status" class="text-xs text-blue-800"></p>`}
+          <div class="grid grid-cols-2 gap-3">${numbers}</div>
+          ${settings?'':`<div class="bg-slate-100 rounded-xl p-3 text-sm" data-preview></div>
+          <label class="block text-sm"><input name="post" type="checkbox" ${key==='add'||value.post?'checked':''}> 실수령액을 가계부 급여 수입에 반영</label>
+          <label class="block text-sm"><input name="review" type="checkbox" required> 명세서와 입력 금액을 대조했습니다.</label>`}
+          <p role="alert" class="text-sm text-red-700"></p>
+          <div class="flex gap-2">${old.months[key]?'<button type="button" data-remove class="text-red-700 text-sm p-2">등록 삭제</button>':''}<button type="submit" class="flex-1 bg-blue-600 text-white font-bold rounded-xl py-3">저장하고 계산</button></div>
+        </form>`;
+        document.body.append(dialog);
+        const form=dialog.querySelector('form'), el=k=>form.elements.namedItem(k);
+        const warn=msg=>dialog.querySelector('[role=alert]').textContent=msg;
+        let url;
+        dialog.onclose=()=>{if(url)URL.revokeObjectURL(url);dialog.remove()};
+        dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+        const read=()=>Object.fromEntries(Object.keys(fields).map(k=>[k,Number(el(k).value)]));
+        const difference=r=>r.total-r.tax-r.local-r.health-r.care-r.national-r.job-r.other;
+        if(!settings){
+          const preview=()=>{
+            const r=read(), diff=difference(r);
+            dialog.querySelector('[data-preview]').textContent='실수령 '+fmtWon(r.gross-r.total)+(diff?' · 공제 차이 '+fmtSignedWon(diff):' · 공제 합계 일치');
+          };
+          form.oninput=e=>{if(e.target!==el('review'))el('review').checked=false;preview()};
+          preview();
+          el('photo').onchange=async()=>{
+            const file=el('photo').files[0];if(!file)return;
+            if(url)URL.revokeObjectURL(url);
+            const image=dialog.querySelector('img');image.src=url=URL.createObjectURL(file);image.hidden=false;
+            const status=dialog.querySelector('[role=status]');
+            status.textContent='숫자를 읽는 중…';el('photo').disabled=true;
+            form.querySelector('[type=submit]').disabled=true;
+            for(const k of payKeys)el(k).value=['free','other'].includes(k)?0:'';
+            try{
+              const values=await readPayImage(file);
+              for(const [k,v] of Object.entries(values))el(k).value=v;
+              status.textContent='인식한 금액을 확인하고 잘못 읽은 숫자는 수정하세요.';
+            }catch(e){status.textContent='자동 인식 실패 · 표만 잘라 다시 올리거나 직접 입력해 주세요.'}
+            finally{el('photo').disabled=false;form.querySelector('[type=submit]').disabled=false;el('review').checked=false;preview()}
+          };
+        }
+        function commit(remove=false){
+          if(original!==JSON.stringify(payData())) return warn('다른 기기에서 변경됐습니다. 닫고 다시 열어 주세요.');
+          const rows={...old.months}, r=read();
+          let transactions=state.transactions, options=old.options;
+          if(settings)options={...r,category:el('category').value,actual:el('actual').checked};
+          else{
+            const k=el('month').value,id=idFor(k),prev=transactions.find(t=>t.id===id);
+            if(!remove){
+              if(Math.abs(Number(el('date').value.slice(0,4))-payYear)>1)return warn('입금 연도를 확인하세요.');
+              if(!k||r.gross<=0||r.free>=r.gross||r.total>r.gross)return warn('귀속월과 급여·비과세·공제총액을 확인해 주세요.');
+              if(r.basic+r.ot>r.gross)return warn('기본급과 OT 합계가 총급여를 초과합니다. 숫자를 확인해 주세요.');
+              if(difference(r))return warn('공제 합계가 다릅니다. 기타 공제와 정산액을 확인해 주세요.');
+              if(key==='add'&&rows[k])return warn('등록된 월입니다. 기존 기록을 수정하세요.');
+              Object.assign(r,{date:el('date').value,post:el('post').checked});
+              if(r.post&&transactions.some(t=>t.id!==id&&t.type==='income'&&String(t.date).startsWith(r.date.slice(0,7))&&(t.category==='salary'||t.amount===r.gross-r.total||/급여|월급/.test(t.title)))){
+                return warn('입금월에 급여 또는 같은 금액의 수입이 있습니다. 중복을 피하려면 수입 반영을 해제하세요.');
+              }
+              rows[k]=r;
+            }else delete rows[k];
+            if(prev&&(remove||!r.post)&&!confirm('연결한 가계부 급여 수입도 삭제합니다. 계속할까요?'))return;
+            if(prev&&r.post&&!remove&&(prev.amount!==value.gross-value.total||prev.date!==value.date)&&!confirm('수정된 가계부 수입을 명세서 금액으로 갱신할까요?'))return;
+            transactions=transactions.filter(t=>t.id!==id);
+            if(!remove&&r.post)transactions.push({id,date:r.date,type:'income',category:'salary',kind:'fixed',title:payYear+'년 '+Number(k)+'월 급여 (세후)',amount:r.gross-r.total});
+          }
+          const before=state;
+          state={...state,transactions,tax:{...state.tax,payroll:{...state.tax.payroll,[payYear]:{months:rows,options}}}};
+          if(!saveState(true)){state=before;return warn('저장 공간을 확인해 주세요. 변경 사항을 저장하지 못했습니다.')}
+          scheduleCloudSave();dialog.close();render();showToast(samplePreview?'미리보기입니다. 저장되지 않습니다.':'급여 정보를 반영했습니다.');
+        }
+        form.onsubmit=e=>{e.preventDefault();commit()};
+        const remove=dialog.querySelector('[data-remove]');
+        if(remove)remove.onclick=()=>{if(confirm('이 달의 명세서 등록을 삭제할까요?'))commit(true)};
+        dialog.showModal();
+      }
+
       function renderTaxTab() {
         const currentYear = Number(seoulTime().slice(0, 4));
         const year = state.tax.cardYear || currentYear;
@@ -2340,7 +2536,8 @@
           .sort((left, right) => right - left);
 
         return `
-          ${renderTaxSettlement()}
+          ${payPanel()}
+          <details class="card p-4"><summary class="text-sm font-bold cursor-pointer">2026년 기존 수동 계산기 · 명세서와 별도</summary>${renderTaxSettlement()}</details>
 
           ${renderForeignStockTax(true)}
 
@@ -4343,6 +4540,8 @@
           showToast('해외주식 양도소득세 예상액을 저장했습니다.');
         });
 
+        container.querySelector('#pay-year')?.addEventListener('change',e=>{payYear=Number(e.target.value);render()});
+        container.querySelectorAll('[data-pay]').forEach(btn=>btn.addEventListener('click',()=>editPayroll(btn.dataset.pay)));
         container.querySelector('#tax-settlement-form')?.addEventListener('submit', event => {
           event.preventDefault();
           const form = event.currentTarget;
@@ -4903,6 +5102,7 @@
         if (!getSavedPin()) return;
         pinUnlockInput.value = '';
         pinUnlockError.classList.add('hidden');
+        document.getElementById('salary-dialog')?.close();
         pinLockScreen.classList.remove('hidden');
         pinLockScreen.classList.add('flex');
         setTimeout(() => pinUnlockInput.focus(), 50);
