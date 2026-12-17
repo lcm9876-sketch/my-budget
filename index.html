@@ -2819,7 +2819,7 @@
       ];
 
       const MANUAL_ACCOUNT_CASH = [
-        { id: 'isaCash', name: 'ISA 예수금', help: 'ISA 입금은 자동 반영됩니다. 매수·매도나 출금 후에는 남은 원화 예수금을 입력하세요.' },
+        { id: 'isaCash', name: 'ISA 예수금', help: 'ISA 입금은 자동 반영됩니다. 매매 기록은 자동 반영됩니다. 출금 등으로 달라진 잔액만 수정하세요.' },
         { id: 'retirementCash', name: '퇴직연금 예수금', help: '퇴직연금 계좌의 원화 예수금만 입력하세요.' },
       ];
 
@@ -2871,7 +2871,7 @@
         const isa = account === 'isa';
         const cash = manualInvestmentAmount(isa ? 'isaCash' : 'retirementCash');
         const manualTotal = manualInvestmentAmount(isa ? 'isaBalance' : 'dbRetirementBalance');
-        const positions = (state.goal.manualPositions || []).filter(row => row.account === account);
+        const positions = groupedPositions().filter(row => row.account === account);
         const values = positions.map(row => {
           const price = manualPositionPrice(row);
           return price == null || !Number.isFinite(row.qty) || row.qty <= 0 ? null : row.qty * price;
@@ -2930,14 +2930,93 @@
         }
       }
 
+      function groupedPositions(rows=state.goal.manualPositions || []) {
+        const byCode = new Map();
+        for (const row of rows) {
+          const key = row.account + ':' + (row.code || row.id);
+          const old = byCode.get(key);
+          if (!old) { byCode.set(key,{...row}); continue; }
+          const qty = old.qty + row.qty;
+          old.average = (old.qty * old.average + row.qty * row.average) / qty;
+          old.qty = qty;
+          old.name ||= row.name;
+          old.current = row.current ?? old.current;
+        }
+        return [...byCode.values()];
+      }
+
+      function openAccountTrade(id,side) {
+        const positions = groupedPositions();
+        const row = positions.find(r=>r.id===id);
+        if (id && !row) return showToast('보유 내역을 다시 확인하세요.');
+        const buy = side==='buy', label=buy?'매수':'매도';
+        const snapshot=()=>JSON.stringify([state.goal.manualPositions,state.goal.manualInvestments,manualInvestmentAmount('isaCash'),state.goal.accountTrades]);
+        const start=snapshot();
+        const cls='mt-1 block w-full rounded-lg border p-2 text-sm';
+        const today=seoulTime().slice(0,10);
+        editTitle.textContent=label+' 기록';
+        editBody.innerHTML=`<form id="account-trade" class="space-y-3 text-xs">
+          <p class="text-slate-600">체결된 거래를 가계부에 기록합니다. 증권사로 주문이 전송되지 않습니다.</p>
+          <div class="grid grid-cols-2 gap-2">
+          <label>계좌<select class="${cls}" name="account" ${row?'disabled':''}><option value="isa">ISA</option><option value="retirement" ${row?.account==='retirement'?'selected':''}>퇴직연금</option></select></label>
+          <label>거래일<input class="${cls}" type="date" name="date" required value="${today}" max="${today}"></label>
+          <label>종목 코드<input class="${cls}" name="code" required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" value="${displayText(row?.code||'')}" ${row?'readonly':''}></label>
+          <label>종목명 (선택)<input class="${cls}" name="name" maxlength="80" value="${displayText(row?.name||manualQuotes.get(row?.code)?.name||'')}"></label>
+          <label>수량 (주)<input class="${cls}" name="qty" type="number" min="1" required inputmode="numeric"></label>
+          <label>체결 단가 (원)<input class="${cls}" name="price" type="number" step="any" min="0.01" required inputmode="decimal"></label>
+          </div>
+          <label class="block">수수료·세금 합계 (원)<input class="${cls}" name="fees" type="number" min="0" value="0" inputmode="numeric"></label>
+          <div id="cash-preview" class="rounded-xl bg-slate-50 p-3 leading-6" aria-live="polite"></div>
+          <div class="flex justify-end gap-2"><button type="button" id="cancel-edit-btn" class="p-3">취소</button><button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-white disabled:opacity-40">${label} 기록 저장</button></div>
+        </form>`;
+        editModal.classList.remove('hidden');
+        editModal.classList.add('flex');
+        const form=document.getElementById('account-trade');
+        form.querySelector('#cancel-edit-btn').onclick=closeEditModal;
+        function preview(){
+          const val=k=>form.elements.namedItem(k).value.trim();
+          const account=val('account'), code=val('code'), qty=Number(val('qty')), price=Number(val('price')), fees=Number(val('fees'));
+          const held=positions.find(p=>p.account===account && p.code===code);
+          const cashKey=account==='isa'?'isaCash':'retirementCash';
+          const cash=manualInvestmentAmount(cashKey);
+          const amount=Math.round(qty*price), change=(buy?-amount:amount)-fees, after=cash+change;
+          const err=cash==null?'금액 입력에서 계좌 예수금을 먼저 설정하세요.':!/^\d{6}$/.test(code)||!Number.isSafeInteger(qty)||qty<1||!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(fees)||fees<0||!Number.isSafeInteger(after)?'종목 코드와 수량, 단가를 확인하세요.':!buy && qty>(held?.qty||0)?'보유 수량을 초과했습니다.':after<0?'예수금이 '+fmtWon(-after)+' 부족합니다.':'';
+          form.querySelector('#cash-preview').textContent='보유 '+(held?.qty||0)+'주 · 예수금 '+(cash==null?'미입력':fmtWon(cash))+' / '+(err||label+' 후 '+fmtWon(after)+' ('+fmtSignedWon(change)+')');
+          form.querySelector('[type=submit]').disabled=!!err;
+          if(err)return;
+          return {held,cashKey,trade:{account,code,qty,price,fees,side,change,after,date:val('date'),name:val('name')||held?.name||manualQuotes.get(code)?.name||''}};
+        }
+        form.oninput=preview;
+        preview();
+        form.onsubmit=e=>{
+          e.preventDefault();
+          if(start!==snapshot()){closeEditModal();return showToast('잔고가 변경됐습니다. 다시 확인해 주세요.');}
+          const result=preview();
+          if(!result)return;
+          const {held,cashKey,trade}=result;
+          const {account,code,qty,price,name,after}=trade;
+          const next=buy?groupedPositions([...positions,{account,code,qty,average:price,name,id:crypto.randomUUID(),current:held?.current??price}]):
+            positions.map(r=>r===held?{...r,qty:r.qty-qty}:r).filter(r=>r.qty>0);
+          const goal=state.goal;
+          const balances={...goal.manualInvestments,[cashKey]:after};
+          if(account==='isa' && state.isaOpening)state.isaCashIncluded=[state.isaOpening.id,...isaDeposits().map(m=>m.id)];
+          if(!next.some(r=>r.account===account))balances[account==='isa'?'isaBalance':'dbRetirementBalance']=null;
+          goal.manualInvestments=balances;
+          goal.manualPositions=next;
+          goal.accountTrades=[{...trade,id:crypto.randomUUID()},...(goal.accountTrades||[])];
+          saveState();closeEditModal();render();showToast(label+' 기록 저장 · 예수금 '+fmtWon(after));
+          if(!samplePreview){manualQuotesNext=0;void refreshManualQuotes();}
+        };
+      }
+
       function renderManualPositions() {
-        const positions = state.goal.manualPositions || [];
+        const positions = groupedPositions();
         return `<div class="space-y-2 border-t border-slate-100 pt-3">
           <div class="flex items-center justify-between gap-2">
             <h4>ISA·퇴직연금 보유 종목</h4>
-            <button type="button" data-manual-position="" class="rounded-xl border px-3 py-2 text-xs font-semibold">종목 추가</button>
+            <button type="button" data-manual-position="" class="rounded-xl border px-3 py-2 text-xs font-semibold">기존 보유 등록</button><button type="button" data-trade-side="buy" class="rounded-xl bg-blue-700 text-white px-3 py-2 text-xs font-semibold">매수 기록</button>
           </div>
-          <p class="text-xs text-slate-600">로그인 상태에서 국내 6자리 종목의 현재가를 자동 조회합니다. 조회된 평가액과 입력한 예수금은 합산됩니다. 퇴직연금은 목표 포함을 선택하면 반영됩니다.</p>
+          <p class="text-xs text-slate-600">매수·매도는 해당 계좌의 예수금에 반영됩니다. 기존 보유 등록과 수정은 예수금을 바꾸지 않습니다.</p>
           ${positions.map(row => {
             const quote = manualQuotes.get(row.code);
             const current = manualPositionPrice(row);
@@ -2945,9 +3024,15 @@
             return `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 text-xs">
               <div><strong>${displayText(row.name || quote?.name || row.code)}</strong> ${row.code ? '· ' + displayText(row.code) : ''}<div>${row.account === 'isa' ? 'ISA' : '퇴직연금'} · ${row.qty}주 · 평균 ${fmtWon(row.average)} · 현재 ${totals ? fmtWon(current) : '시세 조회 대기'}${quote ? ' · ' + displayText(displayMeritzSyncTime(quote.checkedAt)) : totals ? ' · 이전 기록' : ''}</div></div>
               <div class="num">${totals ? `평가 ${fmtWon(totals.value)} · ${fmtSignedWon(totals.profit)} (${totals.rate.toFixed(2)}%)` : '수익률 계산 대기'}</div>
-              <button type="button" data-manual-position="${displayText(row.id)}" class="px-2 py-1 font-semibold text-blue-800">수정</button>
+              <div class="flex items-center gap-2">
+                <button type="button" data-trade-side="buy" data-holding="${displayText(row.id)}" class="rounded-lg bg-rose-50 px-3 py-2 font-bold text-rose-700">매수</button>
+                <button type="button" data-trade-side="sell" data-holding="${displayText(row.id)}" class="rounded-lg bg-blue-50 px-3 py-2 font-bold text-blue-800">매도</button>
+                <button type="button" data-manual-position="${displayText(row.id)}" class="px-2 py-2 text-slate-600">수정</button>
+              </div>
             </div>`;
           }).join('')}
+          ${state.goal.accountTrades?.length ? `<details class="rounded-xl border p-3 text-xs"><summary class="cursor-pointer font-semibold">ISA·퇴직연금 매매 기록 (${state.goal.accountTrades.length}건)</summary>
+          ${state.goal.accountTrades.map(r=>`<div class="mt-2 border-t pt-2 leading-5">${displayText(r.date)} · ${r.account==='isa'?'ISA':'퇴직연금'} · ${displayText(r.name||r.code)} · ${r.side==='buy'?'매수':'매도'} ${Number(r.qty)}주 × ${fmtWon(r.price)}<br>비용 ${fmtWon(r.fees)} · 예수금 ${fmtSignedWon(r.change)} → ${fmtWon(r.after)}</div>`).join('')}</details>` : ''}
         </div>`;
       }
 
@@ -3031,7 +3116,7 @@
                       <summary class="cursor-pointer text-blue-700">기준 원금 + 이후 ISA 입금 ${deposits.length}건</summary>
                       <p class="py-1">기존 원금 ${fmtWon(opening.before)}<br>${displayText(opening.at.slice(0,10))} 입금 ${fmtSignedWon(opening.deposit)}<br>기준 원금 ${fmtWon(opening.principal)}</p>
                       <ul class="max-h-40 overflow-y-auto">${deposits.map(m=>`<li class="flex flex-wrap justify-between"><span>${displayText(m.at.slice(0,10))}</span><b>${fmtSignedWon(m.amount)}</b></li>`).join('')}</ul>
-                      <p class="mt-1">기준 이체부터 ISA 입금을 예수금과 투자원금에 함께 반영합니다. 이자·출금·매매에 따른 예수금 변경은 금액 입력에서 수정하세요.</p>
+                      <p class="mt-1">기준 이체부터 ISA 입금을 예수금과 투자원금에 함께 반영합니다. 이자·출금에 따른 예수금 변경은 금액 입력에서 수정하세요.</p>
                     </details>` : `<div class="mt-1 text-[11px] text-slate-500">보유 종목 매입금액${isa.cash != null ? ' + 예수금' : ' · 예수금 미입력'}</div>`}
                   </dd>` : ''}
                   ${balance ? `<dd class="mt-1 text-[11px] text-slate-500">예수금 ${balance.cash == null ? '미입력' : fmtWon(balance.cash)}${balance.description ? ' · ' + balance.description : ''}</dd>
@@ -4764,6 +4849,7 @@
           calculator.scrollIntoView({ block: 'start' });
           calculator.querySelector('input[name="netGain"]').focus({ preventScroll: true });
         }
+        else if (target.dataset.tradeSide) openAccountTrade(target.dataset.holding,target.dataset.tradeSide);
         else if (target.hasAttribute('data-manual-position')) openManualPosition(target.dataset.manualPosition);
         else if (target.dataset.action === 'edit-manual-investments') openManualInvestmentsModal();
         else if (target.dataset.action === 'edit-assets') {
@@ -4972,20 +5058,20 @@
       }
 
       function openManualPosition(id) {
-        const positions = state.goal.manualPositions || [];
+        const positions = groupedPositions();
         const row = positions.find(position => position.id === id);
         editTitle.textContent = row ? '보유 종목 수정' : '보유 종목 추가';
         editBody.innerHTML = `<form id="manual-position-form" class="space-y-3">
           <label class="block text-xs">계좌 <select name="account" class="block w-full rounded-lg border p-2"><option value="isa">ISA</option><option value="retirement" ${row?.account === 'retirement' ? 'selected' : ''}>퇴직연금</option></select></label>
           ${[['code','국내 종목 코드 (6자리)'],['name','종목명 (선택)'],['qty','수량'],['average','평균단가 (원)']].map(([key,label], i) => `
             <label class="block text-xs">${label}<input name="${key}" ${i > 1 ? `type="number" step="any" min="${key === 'current' ? 0 : 0.000001}"` : 'type="text" maxlength="80"'} ${key === 'name' ? '' : 'required'} ${key === 'code' ? 'pattern="[0-9]{6}" inputmode="numeric"' : ''} value="${displayText(String(row?.[key] ?? ''))}" class="mt-1 block w-full rounded-lg border p-2"></label>`).join('')}
-          <p class="text-xs text-slate-600">퇴직연금은 보유 내역을 알고 있는 종목만 참고용으로 입력하세요.</p>
+          <p class="text-xs text-slate-600">같은 계좌·종목은 합산됩니다. 이 화면은 예수금에 영향을 주지 않습니다.</p>
           <div class="flex flex-wrap justify-end gap-2">${row ? '<button type="button" id="remove-manual-position" class="px-3 py-2 text-xs text-rose-700">종목 삭제</button>' : ''}<button type="button" id="cancel-edit-btn" class="px-3 py-2 text-xs">취소</button><button type="submit" class="rounded-lg bg-slate-900 px-4 py-2 text-xs text-white">저장</button></div>
         </form>`;
         editModal.classList.remove('hidden');
         editModal.classList.add('flex');
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
-        const save = next => { state.goal.manualPositions = next; saveState(); closeEditModal(); render(); };
+        const save = next => { state.goal.manualPositions = groupedPositions(next); saveState(); closeEditModal(); render(); };
         document.getElementById('remove-manual-position')?.addEventListener('click', () => {
           if (window.confirm('이 보유 종목 기록을 삭제할까요?')) save(positions.filter(position => position.id !== id));
         });
