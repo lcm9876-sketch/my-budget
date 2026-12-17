@@ -2282,20 +2282,31 @@
         const result = estimateForeignStockTax(netGain);
         const periodGain = state.tax.meritzPeriodGains?.[year];
         const reference = currentMeritzForeignTaxReference(year);
-        const periodEstimate = estimateForeignStockTax(reference?.gain);
-        const totalEstimate = result ?? periodEstimate;
-        const totalBasis = result ? '메리츠 양도소득금액 기준' : periodEstimate ? '기간별 실현손익 기준 · 참고' : '';
+        const {item,nh,end,match}=profitPair(year);
+        const combined=match ? reference.gain+nh.gain : null;
+        const periodEstimate=estimateForeignStockTax(combined);
+        const nhTax=state.tax.nhTaxByYear?.[year];
+        const manualGain=result && Number.isSafeInteger(nhTax)?netGain+nhTax:null;
+        const manualEstimate=estimateForeignStockTax(manualGain);
+        const totalEstimate=manualEstimate ?? periodEstimate;
+        const totalBasis=manualEstimate?'두 증권사 양도소득금액 직접 입력':'미국주식 통합 실현손익 · 참고';
         return `
           <section id="foreign-stock-tax" class="card p-5 space-y-3 scroll-mt-40" aria-label="해외주식 양도소득세">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-base font-extrabold text-slate-900">해외주식 양도소득세</h3>
               ${editable ? '' : '<button type="button" data-action="edit-foreign-stock-tax" class="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-slate-50">계산·수정</button>'}
             </div>
-            <div class="rounded-xl border border-blue-100 bg-blue-50 p-4" aria-live="polite">
-              <h4 class="text-sm font-bold text-blue-900">${year}년 해외주식 양도세 총 예상 납부액</h4>
+            <div id="tax-summary" class="rounded-xl border border-blue-100 bg-blue-50 p-4" aria-live="polite">
+              <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="text-sm font-bold text-blue-900">${year}년 해외주식 양도세 총 예상 납부액</h4>
+              <button type="button" class="rounded-lg bg-white p-2 text-xs font-semibold text-blue-800" data-action="tax-profit" ${item.loading?'disabled':''}>${item.loading?'조회 중…':'손익 새로고침'}</button></div>
+              <div class="my-2 grid grid-cols-2 gap-2 text-xs text-slate-700">
+                <div>메리츠 · 미국주식<br><b>${reference?fmtSignedWon(reference.gain):'조회 대기'}</b><br>${displayText(reference?.to||'기간 미확인')}</div>
+                <div>나무 · 1번 계좌 제외<br><b>${nh?fmtSignedWon(nh.gain):'조회 대기'}</b><br>${displayText(end||'')}</div>
+              </div>
+              ${match?`<p class="text-xs">통합 실현손익 <strong>${fmtSignedWon(combined)}</strong> · 기본공제 1회</p>`:`<p class="text-xs text-amber-800">${item.error?'나무 조회 실패 · '+displayText(item.error):'1월 1일부터 조회 종료일이 같은 두 증권사 자료를 기다리고 있습니다.'}</p>`}
               <output class="mt-1 block text-2xl font-extrabold num text-slate-900">${totalEstimate ? fmtWon(totalEstimate.totalTax) : '계산 대기'}</output>
               ${totalEstimate ? `<p class="mt-1 text-xs text-slate-700">국세 ${fmtWon(totalEstimate.incomeTax)} + 지방소득세 ${fmtWon(totalEstimate.localTax)} · ${totalBasis}</p>`
-                : '<p class="mt-1 text-xs text-slate-600">양도소득금액을 입력하거나 메리츠 실현손익이 동기화되면 표시됩니다.</p>'}
+                : '<p class="mt-1 text-xs text-slate-600">양사 손익 동기화 또는 양도소득금액 두 건 입력 후 합산됩니다.</p>'}
             </div>
             ${editable ? `
               <form id="foreign-stock-tax-form" class="space-y-3">
@@ -2310,18 +2321,20 @@
                     <input name="netGain" type="number" inputmode="numeric" min="-1000000000000" max="1000000000000" step="1" value="${result ? netGain : ''}" class="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
                   </label>
                 </div>
+                <label class="block text-xs font-semibold text-slate-700">나무 해외주식 양도소득금액 (기본공제 전, 원)
+                  <input name="nhTax" type="number" step="1" min="-1000000000000" max="1000000000000" value="${Number.isSafeInteger(nhTax)?nhTax:''}" class="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
+                </label>
                 <label class="block text-xs font-semibold text-slate-700">메리츠 기간별 실현손익 (참고, 원)
                   <input name="periodGain" type="number" step="1" value="${Number.isSafeInteger(periodGain) ? periodGain : ''}" class="mt-1 block w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
                 </label>
-                <p class="text-xs leading-relaxed text-slate-600">메리츠 앱의 해외양도 조회·발급 화면에서 기본공제 전 ‘양도소득금액’을 확인하세요. 다른 증권사의 과세 대상 손익이 있으면 합산하고 손실은 음수로 입력하세요.</p>
+                <p class="text-xs leading-relaxed text-slate-600">각 증권사의 기본공제 전 금액만 따로 입력하세요. 손실은 음수, 거래가 없으면 0입니다. 기존에 합산액을 입력했다면 분리해 주세요. 두 값을 저장하면 자동 추정보다 우선합니다.</p>
                 <button type="submit" class="rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-800">예상 세액 계산·저장</button>
               </form>` : ''}
-            <div class="grid gap-3 sm:grid-cols-2" aria-live="polite">
-              ${renderForeignStockTaxEstimate(`${year}년 메리츠 양도소득금액 기준`, netGain, result, '양도소득금액 입력 대기')}
-              ${renderForeignStockTaxEstimate(`${year}년 기간별 실현손익 기준 · 참고`, reference?.gain, periodEstimate, '메리츠 실현손익 동기화 대기')}
+            <div id="tax-results" class="grid gap-3 sm:grid-cols-2" aria-live="polite">
+              ${renderForeignStockTaxEstimate(`${year}년 양도소득금액 · 메리츠 + 나무`,manualGain,manualEstimate,'증권사별 입력 대기')}
+              ${renderForeignStockTaxEstimate(`${year}년 통합 실현손익 · 참고`,combined,periodEstimate,'합산 대기')}
+              <p class="text-xs text-slate-600 sm:col-span-2">${displayText(reference?.label||'메리츠 대기')} · 나무 미국주식 기간별 손익. 매도한 주식의 손익 기준으로 신고용 양도소득금액과 다를 수 있습니다.</p>
             </div>
-            ${reference ? `<p class="text-xs text-slate-600">${reference.label}${reference.to ? ' · ' + (reference.tradeDate ? '마지막 거래일 ' : '조회 종료일 ') + displayText(reference.to) : ''}</p>` : ''}
-            <p class="text-xs leading-relaxed text-slate-600">예상 세액에는 지방소득세가 포함됩니다. 신고용 양도소득금액은 메리츠 앱의 해외양도 조회·발급에서 확인해 입력하세요.</p>
             ${editable ? `<p class="text-xs leading-relaxed text-slate-600">일반 해외주식 기준으로 기본공제 250만 원을 적용합니다. 과세 대상 국내주식, 파생상품, 국내시장 복귀계좌(RIA) 특례가 있으면 별도로 확인하세요.</p>
               <a href="https://www.nts.go.kr/nts/cm/cntnts/cntntsView.do?cntntsId=8800&amp;mi=12274" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold text-blue-800 underline">국세청 계산 안내</a>` : ''}
           </section>`;
@@ -3610,44 +3623,66 @@
       }
 
       let ledgerReportOpen = false;
-      let nhProfit = {};
-      async function refreshNhProfit(force = false) {
-        if (samplePreview || state.activeTab !== 'stocks' || !canRefreshLiveMeritz() || !navigator.onLine) return;
-        const year = stockReportYear();
+      const nhReports = new Map();
+      function taxReportYear(){return Number(state.tax.foreignStockTaxYear ?? seoulTime().slice(0,4));}
+      function nhReport(year){
+        const item=nhReports.get(year);
+        return item?.generation===meritzRefreshGeneration ? item : {};
+      }
+      function updateNhView(){
+        if(state.activeTab==='stocks')render();
+        if(state.activeTab==='tax'){
+          const section=document.getElementById('foreign-stock-tax');
+          if(!section)return;
+          const temp=document.createElement('template');
+          temp.innerHTML=renderForeignStockTax(true);
+          for(const key of ['tax-summary','tax-results']){
+            section.querySelector('#'+key).replaceWith(temp.content.querySelector('#'+key));
+          }
+        }
+      }
+      async function refreshNhProfit(force = false,year = state.activeTab==='tax'?taxReportYear():stockReportYear()) {
+        if (!canRefreshMeritzReport() || !navigator.onLine) return;
         const generation = meritzRefreshGeneration;
-        if (nhProfit.generation === generation && nhProfit.year === year &&
-          (nhProfit.loading || (!force && nhProfit.retry > Date.now()))) return;
-        const pending = nhProfit = {year, generation, loading:true};
-        render();
+        const old=nhReport(year);
+        if(old.loading || (!force && old.retry>Date.now()))return;
+        const pending={year,generation,loading:true,data:old.data};
+        nhReports.set(year,pending);
+        updateNhView();
+
         try {
           const cfg = getSupaConfig();
           const token = await getBudgetAccessToken(cfg);
           if (!token) throw Error('로그인 필요');
-          if (generation !== meritzRefreshGeneration || pending !== nhProfit) return;
+          if (generation !== meritzRefreshGeneration || pending !== nhReports.get(year)) return;
           const response = await fetch(DEFAULT_SUPABASE_URL + '/functions/v1/namuh-read', {
             method:'POST', headers:{ Authorization:'Bearer '+token, apikey:cfg.anonKey, 'Content-Type':'application/json' },
             body:JSON.stringify({mode:'profit',year}), signal:AbortSignal.timeout(45000), redirect:'error'
           });
           const result = await response.json();
           if (!response.ok || !result.ok || result.from !== year+'0101' || !Number.isSafeInteger(result.gain)
-              || !String(result.to).startsWith(year)) throw Error(result.reason || '응답 확인 필요');
+              || typeof result.to!=='string' || !/^\d{8}$/.test(result.to) || !result.to.startsWith(year)) throw Error(result.reason || '응답 확인 필요');
           pending.data = result;
         } catch (e) {
           pending.error = String(e.message || '연결 오류').slice(0,40);
         } finally {
           pending.loading = false;
           pending.retry = Date.now() + 300000;
-          if (pending === nhProfit && generation === meritzRefreshGeneration && state.activeTab === 'stocks') render();
+          if (pending === nhReports.get(year) && generation === meritzRefreshGeneration) updateNhView();
         }
       }
 
-      function combinedUsProfit(year) {
+      function profitPair(year) {
         const m = currentMeritzForeignTaxReference(year);
         const meritz = m?.to && !m.tradeDate && Number.isSafeInteger(m.gain) ? m : null;
-        const item = nhProfit.year === year && nhProfit.generation === meritzRefreshGeneration ? nhProfit : {};
+        const item = nhReport(year);
         const nh = item.data;
         const end = nh && nh.to.slice(0,4)+'-'+nh.to.slice(4,6)+'-'+nh.to.slice(6);
-        const match = nh && meritz && meritz.to === end;
+        const match = nh && meritz && meritz.to === end && !item.error;
+        return {meritz,item,nh,end,match};
+      }
+      function combinedUsProfit(year) {
+        const {meritz,item,nh,end,match}=profitPair(year);
         const detail = meritz && meritz.label.includes('상세 거래 합계');
         return `<div class="mt-4 text-xs text-blue-100">
           <div class="flex justify-between items-center gap-2">
@@ -4648,6 +4683,7 @@
           state.tax.foreignStockTaxYear = Number(event.target.value);
           saveViewState();
           render();
+          void refreshNhProfit(false,taxReportYear());
           document.getElementById('foreign-stock-tax-year')?.focus();
         });
         container.querySelector('#foreign-stock-tax-form')?.addEventListener('submit', event => {
@@ -4658,6 +4694,8 @@
           if ((netGain !== null && estimateForeignStockTax(netGain) === null)
               || (periodGain !== null && estimateForeignStockTax(periodGain) === null)) return;
           const year = state.tax.foreignStockTaxYear ?? Number(seoulTime().slice(0, 4));
+          const nhInput=fields.namedItem('nhTax');
+          state.tax.nhTaxByYear={...state.tax.nhTaxByYear,[year]:nhInput.value===''?null:nhInput.valueAsNumber};
           state.tax.foreignStockTaxByYear = { ...state.tax.foreignStockTaxByYear, [year]: netGain };
           state.tax.meritzPeriodGains = { ...state.tax.meritzPeriodGains, [year]: periodGain };
           saveState();
@@ -4798,6 +4836,7 @@
         else if (target.dataset.action === 'prev-year') { state.selectedYear -= 1; saveViewState(); render(); }
         else if (target.dataset.action === 'next-year') { state.selectedYear += 1; saveViewState(); render(); }
         else if (target.dataset.action === 'restore-budget-from-screen') void restoreBudgetFromScreen();
+        else if (target.dataset.action === 'tax-profit') {void refreshNhProfit(true,taxReportYear());void refreshLiveMeritzReport(true);}
         else if (target.dataset.action === 'nh-profit') void refreshNhProfit(true);
         else if (target.dataset.action === 'refresh-meritz-report') { void refreshLiveMeritzReport(true); void refreshNhProfit(true); }
         else if (target.dataset.action === 'latest-budget-month') {
@@ -6683,7 +6722,8 @@
       document.addEventListener('click', event => {
         if (event.target.closest('[data-tab="goal"]')) void syncGoalSavings();
         if (!event.target.closest('[data-tab="stocks"], [data-tab="goal"], [data-tab="tax"]')) return;
-        if (state.activeTab === 'stocks') { void refreshBrokerOrders(); void refreshNhProfit(); }
+        if (state.activeTab === 'stocks') void refreshBrokerOrders();
+        void refreshNhProfit();
         void refreshSharedMeritz();
         void refreshLiveMeritz();
         void refreshManualQuotes();
@@ -6697,7 +6737,10 @@
       void refreshBrokerOrders();
       setInterval(() => void refreshBrokerOrders(), 15000);
       void refreshNhProfit();
-      setInterval(() => void refreshNhProfit(), 15000);
+      setInterval(() => {
+        void refreshNhProfit();
+        if(state.activeTab==='stocks' && stockReportYear()!==taxReportYear()) void refreshNhProfit(false,taxReportYear());
+      }, 15000);
       setInterval(refreshNamuh, 5000);
       setInterval(refreshMeritzQuotes, 5000);
       setInterval(refreshManualQuotes, 5000);
