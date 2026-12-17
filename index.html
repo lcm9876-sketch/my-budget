@@ -2819,12 +2819,18 @@
       ];
 
       const MANUAL_ACCOUNT_CASH = [
-        { id: 'isaCash', name: 'ISA 예수금', help: 'ISA 계좌의 원화 예수금만 입력하세요.' },
+        { id: 'isaCash', name: 'ISA 예수금', help: 'ISA 입금은 자동 반영됩니다. 매수·매도나 출금 후에는 남은 원화 예수금을 입력하세요.' },
         { id: 'retirementCash', name: '퇴직연금 예수금', help: '퇴직연금 계좌의 원화 예수금만 입력하세요.' },
       ];
 
       function manualInvestmentAmount(id) {
         const amount = state.goal.manualInvestments?.[id];
+        if (id === 'isaCash' && state.isaOpening) {
+          const seen = new Set(state.isaCashIncluded || []);
+          const incoming = [state.isaOpening, ...isaDeposits()].reduce((sum,m) =>
+            seen.has(m.id) ? sum : sum + (m === state.isaOpening ? m.deposit : m.amount), 0);
+          if (incoming > 0) return (Number.isSafeInteger(amount) ? amount : 0) + incoming;
+        }
         return Number.isSafeInteger(amount) && (id === 'stockPrincipal' || amount >= 0) ? amount : null;
       }
 
@@ -2981,7 +2987,7 @@
           const move=isaDeposit(row);
           if(move)moves.set(row.id,move);
         }
-        return [...moves.values()].filter(m=>Number.isSafeInteger(m?.amount)&&m.amount>0&&m.at>state.isaOpening.at)
+        return [...moves].map(([id,m])=>({...m,id})).filter(m=>Number.isSafeInteger(m?.amount)&&m.amount>0&&m.at>state.isaOpening.at)
           .sort((a,b)=>b.at.localeCompare(a.at));
       }
 
@@ -3025,7 +3031,7 @@
                       <summary class="cursor-pointer text-blue-700">기준 원금 + 이후 ISA 입금 ${deposits.length}건</summary>
                       <p class="py-1">기존 원금 ${fmtWon(opening.before)}<br>${displayText(opening.at.slice(0,10))} 입금 ${fmtSignedWon(opening.deposit)}<br>기준 원금 ${fmtWon(opening.principal)}</p>
                       <ul class="max-h-40 overflow-y-auto">${deposits.map(m=>`<li class="flex flex-wrap justify-between"><span>${displayText(m.at.slice(0,10))}</span><b>${fmtSignedWon(m.amount)}</b></li>`).join('')}</ul>
-                      <p class="mt-1">기준 이체 이후 편한가계부의 ISA 입금만 누적합니다. 이자·출금은 제외하며 총 투자원금에 중복 가산하지 않습니다.</p>
+                      <p class="mt-1">기준 이체부터 ISA 입금을 예수금과 투자원금에 함께 반영합니다. 이자·출금·매매에 따른 예수금 변경은 금액 입력에서 수정하세요.</p>
                     </details>` : `<div class="mt-1 text-[11px] text-slate-500">보유 종목 매입금액${isa.cash != null ? ' + 예수금' : ' · 예수금 미입력'}</div>`}
                   </dd>` : ''}
                   ${balance ? `<dd class="mt-1 text-[11px] text-slate-500">예수금 ${balance.cash == null ? '미입력' : fmtWon(balance.cash)}${balance.description ? ' · ' + balance.description : ''}</dd>
@@ -5031,6 +5037,9 @@
             }
             values[field.id] = value;
           }
+          if (state.isaOpening) {
+            state.isaCashIncluded = [state.isaOpening.id, ...isaDeposits().map(m=>m.id)];
+          }
           const before = state.goal.manualInvestments;
           const estimate = values.stockPrincipal === before?.stockPrincipal ? before.stockPrincipalEstimate : undefined;
           state.goal.manualInvestments = {
@@ -5648,7 +5657,7 @@
               <p class="font-bold text-slate-900">추가할 내역 ${added.length.toLocaleString('ko-KR')}건</p>
               ${changed.length ? `<p class="mt-1 font-semibold">기존 내역 ${changed.length.toLocaleString('ko-KR')}건의 저축·투자 분류를 반영합니다.</p>` : ''}
               <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)} · 저축·투자 ${fmtWon(totals.saving)}</p>
-              ${delta ? `<p class="mt-1 text-blue-800">ISA 투자원금 ${fmtSignedWon(delta)} · 기준 이체 이후 신규 입금</p>` : ''}
+              ${delta ? `<p class="mt-1 text-blue-800">ISA 예수금·ISA 원금·전체 투자원금 각각 ${fmtSignedWon(delta)} · 기준 이체 이후 신규 입금</p>` : ''}
               ${goalMoves.length ? `<p class="mt-1 text-emerald-800">1억 목표 예·적금 ${fmtSignedWon(goalChange)} · ${goalMoves.length}건</p>` : ''}
               ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
               ${issues.length ? `<p class="text-xs text-slate-600 mt-1">${issues.join(' · ')}</p>` : ''}
