@@ -2994,7 +2994,10 @@
         const isaCost = isa.valuation.cost;
         const opening=state.isaOpening;
         const deposits=opening?isaDeposits():[];
-        const isaPrincipal = opening ? deposits.reduce((sum,m)=>sum+m.amount,opening.principal) : isaCost == null && isa.cash == null ? null : Math.round((isaCost ?? 0) + (isa.cash ?? 0));
+        const isaAdded = opening ? deposits.reduce((sum,m)=>sum+m.amount,opening.deposit) : 0;
+        const basePrincipal = manualInvestmentAmount('stockPrincipal');
+        const totalPrincipal = basePrincipal == null ? null : basePrincipal + isaAdded;
+        const isaPrincipal = opening ? opening.before + isaAdded : isaCost == null && isa.cash == null ? null : Math.round((isaCost ?? 0) + (isa.cash ?? 0));
         return `
           <section class="card p-5 space-y-3" aria-label="투자원금 및 직접 입력 자산">
             <div class="flex items-center justify-between gap-2">
@@ -3006,8 +3009,8 @@
                 const isPrincipal = field.id === 'stockPrincipal';
                 const isIsa = field.id === 'isaBalance';
                 const balance = isPrincipal ? null : isIsa ? isa : manualAccountBalance('retirement');
-                const amount = balance ? balance.amount : manualInvestmentAmount(field.id);
-                const caption = isPrincipal ? (estimated ? '수입 − 지출 기준 · 추정' : '직접 입력')
+                const amount = isPrincipal ? totalPrincipal : balance.amount;
+                const caption = isPrincipal ? (estimated ? '수입 − 지출 기준 · 추정' : '직접 입력') + (opening && amount != null ? ` · ISA 입금 ${fmtSignedWon(isaAdded)} 반영` : '')
                   : isIsa || includeDb ? '목표 자산에 포함' : '목표 자산에서 별도 표시';
                 return `<div class="min-w-0 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
                   <dt class="text-xs font-semibold text-slate-700">${isPrincipal ? field.name : isIsa ? 'ISA 계좌' : '퇴직연금'}</dt>
@@ -3039,6 +3042,8 @@
                     <dt>${row.year}년${row.noExpenseRecords ? ' · 지출 기록 없음' : ''}</dt>
                     <dd class="num font-semibold">${fmtWon(row.estimatedPrincipalWon)}</dd>
                   </div>`).join('')}
+                ${opening && totalPrincipal != null ? `<div class="flex justify-between py-1.5"><dt>ISA 입금 (${displayText(opening.at.slice(0,10))}부터)</dt><dd class="num">${fmtSignedWon(isaAdded)}</dd></div>
+                <div class="flex justify-between py-1.5 font-bold"><dt>전체 주식 투자원금</dt><dd class="num">${fmtWon(totalPrincipal)}</dd></div>` : ''}
               </dl>
             </details>` : ''}
           </section>`;
@@ -4994,7 +4999,7 @@
           <form id="manual-investments-form" class="space-y-3">
             ${[...MANUAL_INVESTMENT_FIELDS, ...MANUAL_ACCOUNT_CASH].map(field => `
               <div>
-                <label for="manual-${field.id}" class="block text-xs font-semibold text-slate-700 mb-1">${field.name} (원)</label>
+                <label for="manual-${field.id}" class="block text-xs font-semibold text-slate-700 mb-1">${field.name}${field.id==='stockPrincipal' && state.isaOpening ? ' · ISA 자동 입금분 제외' : ''} (원)</label>
                 <input type="number" id="manual-${field.id}" name="${field.id}" ${field.id === 'stockPrincipal' ? '' : 'min="0"'} step="1" aria-describedby="help-${field.id}" placeholder="미입력" value="${manualInvestmentAmount(field.id) ?? ''}" class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm num">
                 <p id="help-${field.id}" class="mt-1 text-[11px] text-slate-500">${field.help}</p>
               </div>`).join('')}
