@@ -2964,13 +2964,37 @@
         </dd>`;
       }
 
+      function isaDeposit(row) {
+        const opening=state.isaOpening, src=row.realbyte;
+        if(!opening || !row.id || row.id===opening.id || src?.sourceType!=='transfer'
+          || !src.account || !src.destination || !Number.isSafeInteger(row.amount) || !row.amount)return null;
+        const isIsa=name=>/(?:^|[^a-z])i\s*s\s*a(?:$|[^a-z])|개인종합자산관리/i.test(String(name).normalize('NFKC'));
+        if(!isIsa(src.destination)||isIsa(src.account))return null;
+        const at=src.at || row.date+'T00:00:00';
+        if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(at)||at<=opening.at)return null;
+        return {at,amount:Math.abs(row.amount)};
+      }
+
+      function isaDeposits(extra=[]) {
+        const moves=new Map(Object.entries(state.isaTransferExtras||{}));
+        for(const row of [...state.transactions,...extra]){
+          const move=isaDeposit(row);
+          if(move)moves.set(row.id,move);
+        }
+        return [...moves.values()].filter(m=>Number.isSafeInteger(m?.amount)&&m.amount>0&&m.at>state.isaOpening.at)
+          .sort((a,b)=>b.at.localeCompare(a.at));
+      }
+
+      let isaMovesOpen=false;
       function renderManualInvestments() {
         const estimate = state.goal.manualInvestments?.stockPrincipalEstimate;
         const estimated = estimate?.basis === 'recorded_income_minus_expense' && Array.isArray(estimate.years) && estimate.years.length > 0;
         const includeDb = state.goal.manualInvestments?.includeDbInGoal === true;
         const isa = manualAccountBalance('isa');
         const isaCost = isa.valuation.cost;
-        const isaPrincipal = isaCost == null && isa.cash == null ? null : Math.round((isaCost ?? 0) + (isa.cash ?? 0));
+        const opening=state.isaOpening;
+        const deposits=opening?isaDeposits():[];
+        const isaPrincipal = opening ? deposits.reduce((sum,m)=>sum+m.amount,opening.principal) : isaCost == null && isa.cash == null ? null : Math.round((isaCost ?? 0) + (isa.cash ?? 0));
         return `
           <section class="card p-5 space-y-3" aria-label="투자원금 및 직접 입력 자산">
             <div class="flex items-center justify-between gap-2">
@@ -2994,7 +3018,12 @@
                       <span>${estimated ? '추정 원금 중 ISA' : 'ISA 투자원금'}</span>
                       <strong class="num">${fmtWon(isaPrincipal)}</strong>
                     </div>
-                    <div class="mt-1 text-[11px] text-slate-500">보유 종목 매입금액${isa.cash != null ? ' + 예수금' : ' · 예수금 미입력'}</div>
+                    ${opening ? `<details id="isa-moves" class="mt-1 text-[11px] text-slate-600" ${isaMovesOpen?'open':''}>
+                      <summary class="cursor-pointer text-blue-700">기준 원금 + 이후 ISA 입금 ${deposits.length}건</summary>
+                      <p class="py-1">기존 원금 ${fmtWon(opening.before)}<br>${displayText(opening.at.slice(0,10))} 입금 ${fmtSignedWon(opening.deposit)}<br>기준 원금 ${fmtWon(opening.principal)}</p>
+                      <ul class="max-h-40 overflow-y-auto">${deposits.map(m=>`<li class="flex flex-wrap justify-between"><span>${displayText(m.at.slice(0,10))}</span><b>${fmtSignedWon(m.amount)}</b></li>`).join('')}</ul>
+                      <p class="mt-1">기준 이체 이후 편한가계부의 ISA 입금만 누적합니다. 이자·출금은 제외하며 총 투자원금에 중복 가산하지 않습니다.</p>
+                    </details>` : `<div class="mt-1 text-[11px] text-slate-500">보유 종목 매입금액${isa.cash != null ? ' + 예수금' : ' · 예수금 미입력'}</div>`}
                   </dd>` : ''}
                   ${balance ? `<dd class="mt-1 text-[11px] text-slate-500">예수금 ${balance.cash == null ? '미입력' : fmtWon(balance.cash)}${balance.description ? ' · ' + balance.description : ''}</dd>
                   ${renderManualAccountValuation(balance.valuation)}` : ''}
@@ -4581,6 +4610,7 @@
           render();
         });
 
+        container.querySelector('#isa-moves')?.addEventListener('toggle',e=>{if(e.target.isConnected)isaMovesOpen=e.target.open});
         container.querySelector('#ledger-report')?.addEventListener('toggle', event => {
           if (event.target.isConnected) ledgerReportOpen = event.target.open;
         });
@@ -5489,6 +5519,7 @@
         const existing = new Map(state.transactions.map(transaction => [transaction.id, transaction]));
         const added = [];
         const changed = [];
+        const isaExtras = {};
         const skipped = { ...imported.skipped, duplicate: 0 };
         for (const transaction of imported.transactions) {
           let planned = transaction;
@@ -5496,6 +5527,12 @@
             const category = realbyteAccountSavings(transaction.realbyte.destination, choices);
             const fromSavings = realbyteAccountSavings(transaction.realbyte.account, choices);
             if (!category || fromSavings) {
+              const move=isaDeposit(transaction);
+              if(move){
+                if(!existing.has(transaction.id) && !Object.hasOwn(state.isaTransferExtras||{},transaction.id))isaExtras[transaction.id]=move;
+                else skipped.duplicate++;
+                continue;
+              }
               skipped.transfer++;
               continue;
             }
@@ -5511,7 +5548,7 @@
             skipped.duplicate++;
           }
         }
-        return { added, changed, skipped };
+        return { added, changed, skipped, isaExtras };
       }
 
       function openRealbyteImport() {
@@ -5583,7 +5620,10 @@
         });
 
         function showPreview() {
-          const { added, changed, skipped } = planRealbyteImport(imported, savingsChoices);
+          const { added, changed, skipped, isaExtras } = planRealbyteImport(imported, savingsChoices);
+          const isaCount = Object.keys(isaExtras).length;
+          const isaSum = rows=>isaDeposits(rows).reduce((sum,m)=>sum+m.amount,0);
+          const delta = state.isaOpening ? isaSum(imported.transactions) - isaSum([]) : 0;
           const goalMoves = Object.entries(planGoalSavingsImport(imported, savingsChoices));
           const current = goalSavingsMoves();
           const goalChange = goalMoves.reduce((sum, [id, move]) => sum + move.amount - (current[id]?.amount || 0), 0);
@@ -5603,6 +5643,7 @@
               <p class="font-bold text-slate-900">추가할 내역 ${added.length.toLocaleString('ko-KR')}건</p>
               ${changed.length ? `<p class="mt-1 font-semibold">기존 내역 ${changed.length.toLocaleString('ko-KR')}건의 저축·투자 분류를 반영합니다.</p>` : ''}
               <p class="mt-1">수입 ${fmtWon(totals.income)} · 지출 ${fmtWon(totals.expense)} · 저축·투자 ${fmtWon(totals.saving)}</p>
+              ${delta ? `<p class="mt-1 text-blue-800">ISA 투자원금 ${fmtSignedWon(delta)} · 기준 이체 이후 신규 입금</p>` : ''}
               ${goalMoves.length ? `<p class="mt-1 text-emerald-800">1억 목표 예·적금 ${fmtSignedWon(goalChange)} · ${goalMoves.length}건</p>` : ''}
               ${exclusions.length ? `<p class="text-amber-800 mt-1">제외 · ${exclusions.join(' · ')}</p>` : ''}
               ${issues.length ? `<p class="text-xs text-slate-600 mt-1">${issues.join(' · ')}</p>` : ''}
@@ -5620,8 +5661,8 @@
               ${rows.length > 5 ? `<li class="py-2 text-xs text-slate-500">외 ${(rows.length - 5).toLocaleString('ko-KR')}건</li>` : ''}
             </ul>` : ''}
           `;
-          save.disabled = !rows.length && !goalMoves.length;
-          save.textContent = changed.length || !rows.length && goalMoves.length ? '내역 반영' : '내역 추가';
+          save.disabled = !rows.length && !goalMoves.length && !isaCount;
+          save.textContent = isaCount || changed.length || !rows.length && goalMoves.length ? '내역 반영' : '내역 추가';
         }
 
         input.addEventListener('click', () => { input.value = ''; });
@@ -5652,9 +5693,9 @@
 
         save.addEventListener('click', () => {
           if (!imported) return;
-          const { added, changed } = planRealbyteImport(imported, savingsChoices);
+          const { added, changed, isaExtras } = planRealbyteImport(imported, savingsChoices);
           const goalMoves = planGoalSavingsImport(imported, savingsChoices);
-          if (!added.length && !changed.length && !Object.keys(goalMoves).length) { showPreview(); return; }
+          if (!added.length && !changed.length && !Object.keys(isaExtras).length && !Object.keys(goalMoves).length) { showPreview(); return; }
           const latest = [...added, ...changed].reduce((date, row) => date > row.date ? date : row.date, '');
           const [year, month] = latest.split('-').map(Number);
           const changes = new Map(changed.map(row => [row.id, row]));
@@ -5662,6 +5703,7 @@
           state = {
             ...state,
             transactions: [...state.transactions.map(row => changes.get(row.id) ?? row), ...added],
+            isaTransferExtras: {...state.isaTransferExtras,...isaExtras},
             realbyteSavingAccounts: Object.fromEntries(savingsChoices),
             ...(latest ? { selectedYear: year, selectedMonth: month, selectedDay: null, activeTab: 'month' } : {}),
           };
@@ -5674,7 +5716,7 @@
           scheduleCloudSave();
           closeEditModal();
           render();
-          const count = added.length + changed.length;
+          const count = added.length + changed.length + Object.keys(isaExtras).length;
           showToast(count ? '편한가계부 내역 ' + count.toLocaleString('ko-KR') + '건을 반영했습니다.' : '예·적금 잔액에 반영했습니다.');
         });
       }
