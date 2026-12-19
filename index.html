@@ -3969,7 +3969,12 @@
         } else {
           // 종목별 복기
           const byStock = Object.create(null);
+          const dailyNH = new Map();
           yearTrades.forEach(t => {
+            if (t.broker==='nh' && !t.ticker) {
+              dailyNH.set(t.date,(dailyNH.get(t.date)||0)+t.realizedPl);
+              return;
+            }
             const key = String(t.ticker||t.name||'기타').trim().toUpperCase();
             if (!byStock[key]) byStock[key] = { name: t.name||key, ticker: t.ticker || '', count: 0, wins: 0, sellCount: 0, pl: 0, sources:new Set() };
             byStock[key].sources.add(t.broker==='nh'?'나무':isMeritzTrade(t)?'메리츠':'직접 입력');
@@ -3984,6 +3989,12 @@
           reportSubHtml = `
             <div class="card p-4 space-y-3">
               <h4 class="text-xs font-bold text-slate-900">종목별 매매 복기 (${year}년)</h4>
+              ${dailyNH.size ? `
+                <details class="rounded-xl bg-slate-50 p-3 text-xs">
+                  <summary class="cursor-pointer font-bold">나무 일별 손익 · ${dailyNH.size}일 · ${fmtStockSigned([...dailyNH.values()].reduce((a,b)=>a+b,0))}</summary>
+                  <p class="my-2 text-slate-600">종목 코드가 없는 일별 합계는 손익 추이와 달력에만 합산하고 종목별 승률에서 제외합니다.</p>
+                  <div class="max-h-60 overflow-auto divide-y divide-slate-200">${[...dailyNH].sort(([a],[b])=>b.localeCompare(a)).map(([date,pl])=>`<div class="flex justify-between py-2 num"><span>${displayText(date)}</span><strong class="${pl>=0?'text-rose-600':'text-blue-600'}">${fmtStockSigned(pl)}</strong></div>`).join('')}</div>
+                </details>` : ''}
               ${reviewRows.length ? `
                 <div class="divide-y divide-slate-100">
                   ${reviewRows.map(r => {
@@ -3999,7 +4010,7 @@
                     `;
                   }).join('')}
                 </div>
-              ` : '<div class="text-xs text-slate-400 text-center py-5">등록된 매매 기록이 없습니다. 상단 <strong>+ 매수/매도 기록 추가</strong> 또는 <strong>API 동기화</strong>를 이용해 보세요.</div>'}
+              ` : dailyNH.size ? '' : '<div class="text-xs text-slate-400 text-center py-5">등록된 매매 기록이 없습니다. 상단 <strong>+ 매수/매도 기록 추가</strong> 또는 <strong>API 동기화</strong>를 이용해 보세요.</div>'}
               ${yearTrades.length ? `
                 <div class="pt-3 border-t border-slate-100 space-y-2">
                   <div class="text-xs font-bold text-slate-700">최근 매매 기록</div>
