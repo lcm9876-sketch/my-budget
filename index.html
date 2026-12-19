@@ -800,7 +800,7 @@
             } else if (session && (event === 'INITIAL_SESSION' || event === 'SIGNED_IN')) {
               setTimeout(() => {
                 void refreshBudgetCloud(true);
-                void refreshBrokerOrders(true);
+                void refreshBrokerOrders();
                 void refreshSharedMeritz();
                 void syncGoalSavings();
                 if (meritzLiveStatus === '로그인하면 자동 조회됩니다.') meritzNextRefresh = 0;
@@ -1054,24 +1054,25 @@
           if (!force) return sharedMeritzRequest;
           await sharedMeritzRequest;
         }
-        if (!force && sharedMeritzSnapshot && Date.now() - sharedMeritzCheckedAt < 2000) return true;
+        if (!force && sharedMeritzSnapshot && Date.now() - sharedMeritzCheckedAt < 15000) return true;
         const client = getBudgetAuth();
         if (!client) return false;
-        const trades = meritzRecordMap(state.stockTrades, isMeritzTrade);
-        const transactions = meritzRecordMap(state.transactions, isMeritzCashRecord);
-        const periods = state.meritzUsProfitPeriods || {};
-        const holdings = (state.holdings || []).filter(isMeritzHolding);
-        const account = { ...(holdings.length ? { holdings } : {}), ...meritzCashFields(state.meritzCash) };
-        if (state.meritzSyncedAt) {
-          account.syncedAt = state.meritzSyncedAt;
-          if (Number.isFinite(state.meritzDeposit)) account.deposit = state.meritzDeposit;
-          if (Array.isArray(state.meritzSyncWarnings)) account.warnings = state.meritzSyncWarnings;
-        }
+        const generation = meritzRefreshGeneration;
         sharedMeritzRequest = (async () => {
           const { data: { session } } = await client.auth.getSession();
           if (!session) return false;
           const archiveKey = MERITZ_ARCHIVE_KEY + session.user.id;
           if (!localStorage.getItem(archiveKey)) {
+            const trades = meritzRecordMap(state.stockTrades, isMeritzTrade);
+            const transactions = meritzRecordMap(state.transactions, isMeritzCashRecord);
+            const periods = state.meritzUsProfitPeriods || {};
+            const holdings = (state.holdings || []).filter(isMeritzHolding);
+            const account = { ...(holdings.length ? { holdings } : {}), ...meritzCashFields(state.meritzCash) };
+            if (state.meritzSyncedAt) {
+              account.syncedAt = state.meritzSyncedAt;
+              if (Number.isFinite(state.meritzDeposit)) account.deposit = state.meritzDeposit;
+              if (Array.isArray(state.meritzSyncWarnings)) account.warnings = state.meritzSyncWarnings;
+            }
 
             if (Object.keys(trades).length || Object.keys(transactions).length || Object.keys(periods).length || Object.keys(account).length) {
               const { error } = await client.rpc('merge_meritz_account_history', {
@@ -1082,17 +1083,26 @@
             }
             localStorage.setItem(archiveKey, 'done');
           }
+          if (!force && sharedMeritzSnapshot && generation === meritzRefreshGeneration) {
+            const revision = await client.from('meritz_account_history')
+              .select('updated_at').eq('owner_id', session.user.id).maybeSingle();
+            if (generation !== meritzRefreshGeneration) return false;
+            if (!revision.error && revision.data?.updated_at && revision.data.updated_at === sharedMeritzSnapshot?.updated_at) {
+              sharedMeritzCheckedAt = Date.now();
+              return true;
+            }
+          }
           const { data, error } = await client.from('meritz_account_history')
             .select('stock_trades,transactions,periods,account,updated_at').eq('owner_id', session.user.id).maybeSingle();
           if (error || !data) return false;
           const { data: { session: currentSession } } = await client.auth.getSession();
-          if (currentSession?.user.id !== session.user.id) return false;
+          if (generation !== meritzRefreshGeneration || currentSession?.user.id !== session.user.id) return false;
           sharedMeritzCheckedAt = Date.now();
           if (sharedMeritzSnapshot?.updated_at !== data.updated_at) {
             sharedMeritzSnapshot = data;
             overlaySharedMeritz();
             cacheMeritzLocally();
-            render();
+            scheduleDataRender();
           }
           return true;
         })().catch(() => false).finally(() => { sharedMeritzRequest = null; });
@@ -1234,8 +1244,16 @@
         return state.transactions.filter(t => t.date.startsWith(prefix));
       }
 
-      function summarizeMonth(year, month) {
-        const txs = getMonthTx(year, month);
+      function annualMonths(year) {
+        const buckets = Array.from({length:12}, () => []);
+        const prefix = year + '-';
+        for (const row of state.transactions) {
+          if (row.date.startsWith(prefix)) buckets[Number(row.date.slice(5,7))-1]?.push(row);
+        }
+        return buckets.map((rows,i) => summarizeMonth(year,i+1,rows));
+      }
+
+      function summarizeMonth(year, month, txs = getMonthTx(year, month)) {
         let income = 0, expense = 0, fixedExpense = 0, variableExpense = 0, saving = 0;
         const byCategory = {};
         txs.forEach(t => {
@@ -1625,12 +1643,29 @@
         `;
       }
 
-      function renderTransactionListSection(txs) {
+      function filterTransactionList(results) {
+        const query = (state.listSearch || '').toLowerCase();
+        let count = 0;
+        for (const row of results.querySelectorAll('[data-search-text]')) {
+          const show = row.dataset.searchText.includes(query);
+          if (row.hidden === show) row.hidden = !show;
+          if (show) count++;
+        }
+        results.querySelector('[data-empty-results]').hidden = count > 0;
+        results.scrollTop = 0;
+      }
+
+      function transactionRows(txs) {
         const filtered = txs
           .filter(t => !state.listFilter || state.listFilter === 'all' || t.type === state.listFilter)
-          .filter(t => !state.listSearch || t.title.toLowerCase().includes(state.listSearch.toLowerCase()) || (CAT_MAP[t.category]?.name || '').includes(state.listSearch))
           .sort((a, b) => b.date.localeCompare(a.date));
+        return filtered.map(t => {
+          const text = [t.title, CAT_MAP[t.category]?.name].join(' ').toLowerCase();
+          return `<div data-search-text="${displayText(text)}">${renderTxRow(t)}</div>`;
+        }).join('') + '<div data-empty-results class="text-xs text-slate-400 text-center py-6">조건에 맞는 내역이 없습니다.</div>';
+      }
 
+      function renderTransactionListSection(txs) {
         return `
           <div class="space-y-3">
             <div class="flex flex-wrap items-center gap-2">
@@ -1641,8 +1676,8 @@
               </div>
               <input id="tx-search-input" type="text" value="${displayText(state.listSearch || '')}" placeholder="내역 검색..." class="flex-1 min-w-[120px] px-3 py-1 rounded-full border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-slate-400" />
             </div>
-            <div class="space-y-2 max-h-96 overflow-y-auto pr-1">
-              ${filtered.length ? filtered.map(t => renderTxRow(t)).join('') : '<div class="text-xs text-slate-400 text-center py-6">조건에 맞는 내역이 없습니다.</div>'}
+            <div id="tx-results" class="space-y-2 max-h-96 overflow-y-auto pr-1">
+              ${transactionRows(txs)}
             </div>
           </div>
         `;
@@ -1818,9 +1853,9 @@
       }
 
       // ================= TAB 3: 연간 결산 (Annual Settlement) =================
-      function renderAnnualTab() {
+      function renderAnnualTab(months) {
         const y = state.selectedYear;
-        const months = Array.from({ length: 12 }, (_, i) => summarizeMonth(y, i + 1));
+
         const totalInc = months.reduce((a, b) => a + b.income, 0);
         const totalExp = months.reduce((a, b) => a + b.expense, 0);
         const totalNet = totalInc - totalExp;
@@ -2939,7 +2974,7 @@
           // Keep the most recent successful quote until the next attempt.
         } finally {
           manualQuotesLoading = false;
-          if (received && generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+          if (received && generation === meritzRefreshGeneration && canRefreshLiveMeritz()) scheduleDataRender();
         }
       }
 
@@ -3583,7 +3618,7 @@
           if (generation === meritzRefreshGeneration) meritzLiveStatus = '자동 조회에 실패했습니다. 잠시 뒤 다시 시도합니다.';
         } finally {
           meritzLiveInFlight = false;
-          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) scheduleDataRender();
         }
       }
 
@@ -3605,7 +3640,7 @@
             return;
           }
           meritzReportNextRefresh = Date.now() + MERITZ_REPORT_REFRESH_MS;
-          await refreshSharedMeritz(true);
+          await refreshSharedMeritz();
           if (generation !== meritzRefreshGeneration || !canRefreshMeritzReport()) return;
           const lastReport = Date.parse(sharedMeritzSnapshot?.account?.reportCheckedAt);
           if (!force && Number.isFinite(lastReport) && lastReport + MERITZ_REPORT_REFRESH_MS > Date.now()) {
@@ -3613,7 +3648,7 @@
             return;
           }
           meritzReportStatus = '올해 체결과 실현손익을 확인하고 있습니다.';
-          render();
+          scheduleDataRender();
           const response = await fetch(DEFAULT_MERITZ_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', apikey: cfg.anonKey, Authorization: 'Bearer ' + token },
@@ -3635,7 +3670,7 @@
           if (generation === meritzRefreshGeneration) meritzReportStatus = '리포트 자동 갱신을 마치지 못했습니다. 다음 조회 때 다시 시도합니다.';
         } finally {
           meritzReportInFlight = false;
-          if (generation === meritzRefreshGeneration && canRefreshMeritzReport()) render();
+          if (generation === meritzRefreshGeneration && canRefreshMeritzReport()) scheduleDataRender();
         }
       }
 
@@ -3647,7 +3682,7 @@
         return item?.generation===meritzRefreshGeneration ? item : {};
       }
       function updateNhView(){
-        if(state.activeTab==='stocks')render();
+        if(state.activeTab==='stocks')scheduleDataRender();
         if(state.activeTab==='tax'){
           const section=document.getElementById('foreign-stock-tax');
           if(!section)return;
@@ -3748,7 +3783,7 @@
           if (generation === meritzRefreshGeneration) namuhStatus = '잔고 조회에 실패했습니다. 다음 조회 때 다시 시도합니다.';
         } finally {
           namuhLoading = false;
-          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) scheduleDataRender();
         }
       }
 
@@ -3831,7 +3866,7 @@
           // Account balances remain available if fetching the session fails.
         } finally {
           meritzQuotesLoading = false;
-          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) render();
+          if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) scheduleDataRender();
         }
       }
 
@@ -3850,13 +3885,13 @@
         </div>`;
       }
 
-      function renderStocksTab() {
+      function renderStocksTab(series) {
         const account = stockAccount();
         const { holdings, cash, legacyDeposit, cost: stockCost, evaluation: stockEval, total: totalAccount } = account;
         const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
         const year = stockReportYear();
         const allYearTrades = trades.filter(t => String(t.date || '').startsWith(String(year)));
-        const {rows:yearTrades,monthly:monthlyPl,note,nhTotal}=reportSeries(year);
+        const {rows:yearTrades,monthly:monthlyPl,note,nhTotal}=series;
         const scope=reportFilter;
         const realizedBreakdown = { us: 0, domestic: 0, other: 0 };
         allYearTrades.forEach(trade => {
@@ -3880,7 +3915,7 @@
         const reportYears = [...new Set([year, new Date().getFullYear(), ...trades.map(t => Number(String(t.date || '').slice(0, 4))).filter(y => y >= 1900)])].sort((a, b) => b - a);
         const meritzHistory = trades.filter(isMeritzRealized);
         const meritzLifetimePl = meritzHistory.reduce((total, row) => total + Number(row.realizedPl || 0), 0);
-        const firstMeritzDate = meritzHistory.map(row => row.date).sort()[0];
+        const firstMeritzDate = meritzHistory.reduce((first,row) => !first || row.date < first ? row.date : first, undefined);
 
         const stockReturn = holdingsReturn(holdings);
 
@@ -4183,12 +4218,12 @@
       ];
 
       async function refreshBrokerOrders(force = false) {
-        if (samplePreview || brokerOrdersLoading || !canRefreshLiveMeritz() || state.activeTab !== 'stocks'
+        if (!brokerOrdersExpanded || samplePreview || brokerOrdersLoading || !canRefreshLiveMeritz() || state.activeTab !== 'stocks'
           || !navigator.onLine || (!force && Date.now() < brokerOrdersNextRefresh)) return;
         const generation = meritzRefreshGeneration;
         brokerOrdersLoading = true;
         brokerOrdersNextRefresh = Date.now() + 120000;
-        render();
+        scheduleDataRender();
         try {
           const cfg = getSupaConfig();
           const token = await getBudgetAccessToken(cfg);
@@ -4219,7 +4254,7 @@
           }
         } finally {
           brokerOrdersLoading = false;
-          if (generation === meritzRefreshGeneration && state.activeTab === 'stocks') render();
+          if (generation === meritzRefreshGeneration && state.activeTab === 'stocks') scheduleDataRender();
         }
       }
 
@@ -4403,12 +4438,12 @@
       }
 
       // ================= CHART INITIALIZERS =================
-      function initTabCharts() {
+      function initTabCharts(chartData) {
         destroyCharts();
 
         if (state.activeTab === 'annual') {
           const y = state.selectedYear;
-          const months = Array.from({ length: 12 }, (_, i) => summarizeMonth(y, i + 1));
+          const months = chartData;
           const labels = months.map((_, i) => `${i + 1}월`);
           const netData = months.map(m => Math.round(m.netSurplus / 10000));
 
@@ -4588,7 +4623,7 @@
         }
         if (state.activeTab === 'stocks' && state.stockSubView === 'trend') {
           const year = stockReportYear();
-          const {monthly:monthlyPl}=reportSeries(year);
+          const {monthly:monthlyPl}=chartData;
           let run = 0;
           const cumPl = monthlyPl.map(v => { run += v; return run / 10000; });
           const mPlMan = monthlyPl.map(v => v / 10000);
@@ -4612,7 +4647,7 @@
                 }]
               },
               options: {
-                responsive: true,
+                animation: false, responsive: true,
                 maintainAspectRatio: false,
                 plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.parsed.y >= 0 ? '+' : ''}${c.parsed.y.toLocaleString()}만원` } } },
                 scales: {
@@ -4638,7 +4673,7 @@
                 }]
               },
               options: {
-                responsive: true,
+                animation: false, responsive: true,
                 maintainAspectRatio: false,
                 plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${c.parsed.y >= 0 ? '+' : ''}${c.parsed.y.toLocaleString()}만원` } } },
                 scales: {
@@ -4652,7 +4687,25 @@
       }
 
       // ================= RENDER ORCHESTRATOR =================
+      // Coalesce background updates. Direct gestures still render immediately.
+      let dataFrame = null;
+      function scheduleDataRender() {
+        if (dataFrame === null) dataFrame = requestAnimationFrame(() => {
+          dataFrame = null;
+          const field = document.activeElement;
+          if (field?.closest('#app-content') && field.matches('input,textarea,select')) {
+            field.removeEventListener('blur',scheduleDataRender);
+            field.addEventListener('blur',scheduleDataRender,{once:true});
+            return;
+          }
+          render();
+        });
+      }
       function render() {
+        if (dataFrame !== null) {
+          cancelAnimationFrame(dataFrame);
+          dataFrame = null;
+        }
         // Update top tab pills
         document.querySelectorAll('.tab-btn').forEach(btn => {
           const isAct = btn.dataset.tab === state.activeTab;
@@ -4663,16 +4716,18 @@
         });
 
         const container = document.getElementById('app-content');
+        const chartData = state.activeTab === 'annual' ? annualMonths(state.selectedYear)
+          : state.activeTab === 'stocks' ? reportSeries(stockReportYear()) : null;
         container.dataset.view = state.activeTab;
         if (state.activeTab === 'month') container.innerHTML = renderMonthTab();
         else if (state.activeTab === 'compare') container.innerHTML = renderCompareTab();
-        else if (state.activeTab === 'annual') container.innerHTML = renderAnnualTab();
+        else if (state.activeTab === 'annual') container.innerHTML = renderAnnualTab(chartData);
         else if (state.activeTab === 'tax') container.innerHTML = renderTaxTab();
         else if (state.activeTab === 'goal') container.innerHTML = renderGoalTab();
-        else if (state.activeTab === 'stocks') container.innerHTML = renderStocksTab();
+        else if (state.activeTab === 'stocks') container.innerHTML = renderStocksTab(chartData);
 
         if (window.lucide) lucide.createIcons();
-        initTabCharts();
+        initTabCharts(chartData);
         bindDynamicEvents();
       }
 
@@ -4682,11 +4737,11 @@
         // Search input in list view
         const searchInput = document.getElementById('tx-search-input');
         if (searchInput) {
+          const results = document.getElementById('tx-results');
+          filterTransactionList(results);
           searchInput.addEventListener('input', e => {
             state.listSearch = e.target.value;
-            render();
-            const el = document.getElementById('tx-search-input');
-            if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+            filterTransactionList(results);
           });
         }
 
@@ -4847,6 +4902,7 @@
           e.preventDefault();
           brokerOrdersExpanded = !orderSummary.parentElement.open;
           orderSummary.parentElement.open = brokerOrdersExpanded;
+          if (brokerOrdersExpanded) void refreshBrokerOrders();
           return;
         }
         const target = e.target.closest('button');
@@ -6064,7 +6120,7 @@
             }
             state = incoming;
             // Backups carry another device's view preferences. Keep this device's selection.
-            for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
+            for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'monthSubView', 'listFilter', 'listSearch', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
               if (localAccount[field] !== undefined) state[field] = localAccount[field];
             }
             if (!known.remoteAt && !budgetRecordCount(localAccount) && state.activeTab === 'month') {
@@ -6091,7 +6147,7 @@
             const localSaved = saveState(true);
             if (localSaved) rememberBudgetCloudRevision({ target, remoteAt: row.updated_at, pending: false, recordCount: budgetRecordCount(state) });
             if (key !== cfg.syncId) setSupaConfig({ ...cfg, syncId: key });
-            render();
+            if (interactive) render(); else scheduleDataRender();
             const count = budgetRecordCount(state).toLocaleString('ko-KR');
             const message = localSaved ? '클라우드 가계부 ' + count + '건을 불러왔습니다.' : '기록을 불러왔지만 이 기기에 저장할 공간이 부족합니다.';
             budgetCloudStatus(localSaved ? 'ok' : 'error', message);
@@ -6128,7 +6184,13 @@
           if (!configStillCurrent()) return;
           budgetCloudNextCheck = Date.now() + 15000;
           budgetCloudStatus('error', '클라우드 연결을 완료하지 못했어요. 이 기기의 기록을 유지했습니다.');
-        }).finally(() => { budgetCloudRequest = null; });
+        }).finally(() => {
+          budgetCloudRequest = null;
+          if (editRevision !== budgetEditRevision && budgetCloudRevision.pending && configStillCurrent()) {
+            clearTimeout(autoSyncTimer);
+            autoSyncTimer = setTimeout(() => void refreshBudgetCloud(true), 1200);
+          }
+        });
         await budgetCloudRequest;
       }
 
