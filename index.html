@@ -3719,7 +3719,8 @@
           pending.error = String(e.message || '연결 오류').slice(0,40);
         } finally {
           pending.loading = false;
-          pending.retry = Date.now() + 300000;
+          pending.retry = Date.now() + (pending.error ? 60000 :
+            year===Number(seoulTime().slice(0,4)) && brokerInterval()===20000 ? 120000 : 300000);
           if (pending === nhReports.get(year) && generation === meritzRefreshGeneration) updateNhView();
         }
       }
@@ -3739,7 +3740,7 @@
         return `<div class="mt-4 text-xs text-blue-100">
           <div class="flex justify-between items-center gap-2">
             <strong class="text-sm">${year}년 미국주식 통합 실현손익</strong>
-            <button data-action="nh-profit" type="button" class="shrink-0 rounded-lg border border-white/40 p-2" ${item.loading?'disabled':''}>나무 갱신</button>
+            <button data-action="nh-profit" type="button" class="shrink-0 rounded-lg border border-white/40 p-2" ${item.loading?'disabled':''}>${item.loading?'나무 조회 중…':'나무 갱신'}</button>
           </div>
           <div class="dashboard-metric my-2 text-white num" role="status">${match ? fmtSignedWon(meritz.gain + nh.gain) : item.loading ? '나무 조회 중…' : '합산 대기'}</div>
           <div class="grid grid-cols-2 gap-2 mt-3">
@@ -3749,8 +3750,40 @@
           <p class="mt-2 leading-relaxed">${match?'1월 1일부터 · 메리츠 + 나무 · 원화 기준':'같은 연도 1월 1일부터 종료일이 같은 자료만 합산합니다.'}
           ${detail?'메리츠 기간 합계와 대조 전입니다.':''}</p>
           ${item.error?`<p class="text-amber-200">나무 조회 실패 · ${displayText(item.error)}</p>`:''}
-          ${nh?`<p class="mt-1">나무 확인 · ${displayMeritzSyncTime(nh.checkedAt)}</p>`:''}
+          ${nh?`<p class="mt-1">나무 확인 · ${brokerTime(nh.checkedAt)}</p>`:''}
         </div>`;
+      }
+
+      function brokerInterval() {
+        if (state.activeTab !== 'stocks') return 60000;
+        const weekday = new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short'}).format(new Date());
+        return weekday === 'Sat' || weekday === 'Sun' ? 60000 : 20000;
+      }
+
+      function brokerTime(value) {
+        const stamp = Date.parse(value);
+        return Number.isFinite(stamp) ? new Intl.DateTimeFormat('ko-KR',{
+          timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'medium'
+        }).format(stamp) : '확인 대기';
+      }
+
+      let quoteFollowup = false;
+      let nhSaleTimer = 0;
+      function onPositionChange(before,after) {
+        if (!before || before.failures || after.failures) return;
+        const quantities = snapshot => new Map(snapshot.balances.flatMap(a=>
+          a.holdings.map(h=>[a.number+'_'+h.ticker,Number(h.quantity)])));
+        const next = quantities(after);
+        if (![...quantities(before)].some(([key,n])=>n>(next.get(key)??0))) return;
+        const generation = meritzRefreshGeneration;
+        clearTimeout(nhSaleTimer);
+        nhSaleTimer = setTimeout(()=>{
+          if (generation!==meritzRefreshGeneration) return;
+          const y=Number(seoulTime().slice(0,4));
+          const old=nhReport(y);
+          old.retry=0;
+          if (state.activeTab==='stocks' && stockReportYear()===y) void refreshNhProfit(false,y);
+        },8000);
       }
 
       async function refreshNamuh(force = false) {
@@ -3758,6 +3791,7 @@
           || namuhLoading || (!force && Date.now() < namuhNextRefresh)) return;
         namuhLoading = true;
         namuhNextRefresh = Date.now() + 60000;
+        if (force || !namuhBalance) scheduleDataRender();
         const generation = meritzRefreshGeneration;
         try {
           const cfg = getSupaConfig();
@@ -3775,10 +3809,17 @@
               : '잔고 조회에 실패했습니다. 다음 조회 때 다시 시도합니다.';
             return;
           }
+          data.balances = data.balances.filter(a=>Number(a.number)>1);
+          if (!data.balances.length) throw Error('no eligible account');
+          if (!data.failures) {
+            namuhNextRefresh = Date.now() + brokerInterval();
+            onPositionChange(namuhBalance,data);
+          }
           if (!data.failures || !namuhBalance) namuhBalance = data;
           namuhStatus = data.failures ? '일부 계좌를 조회하지 못했습니다.' : '';
           if (!namuhHoldings().some(row => usQuoteSymbol(row) && !meritzUSQuotes.has(usQuoteSymbol(row).replace(/\.(OQ|NY|AX)$/, '')))) return;
-          void refreshMeritzQuotes(true);
+          if (meritzQuotesLoading) quoteFollowup = true;
+          else void refreshMeritzQuotes(true);
         } catch {
           if (generation === meritzRefreshGeneration) namuhStatus = '잔고 조회에 실패했습니다. 다음 조회 때 다시 시도합니다.';
         } finally {
@@ -3834,6 +3875,7 @@
         }
         if (!symbols.size || (!force && Date.now() < meritzQuotesNext)) return;
         meritzQuotesNext = Date.now() + 60000;
+        let receivedQuote = false;
         meritzQuotesLoading = true;
         const generation = meritzRefreshGeneration;
         try {
@@ -3855,6 +3897,7 @@
               if (generation !== meritzRefreshGeneration) return;
               for (const quote of data.quotes || []) {
                 if (batch.includes(quote.symbol) && Number.isFinite(quote.priceUsd) && quote.priceUsd > 0 && Number.isFinite(Date.parse(quote.checkedAt))) {
+                  receivedQuote = true;
                   meritzUSQuotes.set(quote.symbol.replace(/\.(OQ|NY|AX)$/, ''), quote);
                 }
               }
@@ -3866,6 +3909,14 @@
           // Account balances remain available if fetching the session fails.
         } finally {
           meritzQuotesLoading = false;
+          if (generation === meritzRefreshGeneration && receivedQuote) meritzQuotesNext = Date.now() + brokerInterval();
+          if (quoteFollowup) {
+            quoteFollowup = false;
+            if (generation === meritzRefreshGeneration && namuhHoldings().some(row=>{
+              const symbol=usQuoteSymbol(row);
+              return symbol && !meritzUSQuotes.has(symbol.replace(/\.(OQ|NY|AX)$/, ''));
+            })) void refreshMeritzQuotes(true);
+          }
           if (generation === meritzRefreshGeneration && canRefreshLiveMeritz()) scheduleDataRender();
         }
       }
@@ -3873,12 +3924,12 @@
       function renderBrokerStatus(account) {
         if (samplePreview) return '';
         const namuhStatusText = namuhStatus || (namuhBalance
-          ? '조회 · ' + displayMeritzSyncTime(namuhBalance.checkedAt) : '로그인 후 자동 조회');
+          ? '조회 · ' + brokerTime(namuhBalance.checkedAt) : '로그인 후 자동 조회');
         const quotes = account.holdings.filter(row => row.quoteAt).length;
         return `<div class="space-y-2 text-xs text-slate-600">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span>나무증권 · ${displayText(namuhStatusText)}</span>
-            <button type="button" data-action="refresh-namuh" class="shrink-0 rounded-lg border px-3 py-2 font-semibold">통합 잔고 새로고침</button>
+            <button type="button" data-action="refresh-namuh" class="shrink-0 rounded-lg border px-3 py-2 font-semibold" ${namuhLoading?'disabled':''}>${namuhLoading?'나무 조회 중…':'통합 잔고 새로고침'}</button>
           </div>
           <p>미국주식 현재가 · 메리츠 ${quotes ? '시세가 확인된 ' + quotes + '개 보유 항목에 적용' : '시세 조회 대기'}</p>
           <p>원화 수익률은 (현재 원화 평가액 − 매입금액) ÷ 매입금액으로 계산합니다. 환율 변동이 반영됩니다.</p>
@@ -4400,7 +4451,7 @@
                     <div><dt class="text-slate-600">평가액</dt><dd class="num font-bold">${stats ? fmtWon(stats.value) : '조회 대기'}</dd></div>
                   </dl>
                   ${source || row.quoteAt || (!row.source && !isMeritzHolding(row)) ? `<div class="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500">
-                    <span>${displayText([source, row.quoteAt ? displayMeritzSyncTime(row.quoteAt) : ''].filter(Boolean).join(' · '))}</span>
+                    <span>${displayText([source, row.quoteAt ? brokerTime(row.quoteAt) : ''].filter(Boolean).join(' · '))}</span>
                     ${!row.source && !isMeritzHolding(row) ? `<button type="button" data-delete-holding="${displayText(row.id)}" class="px-2 py-1 text-slate-500">삭제</button>` : ''}
                   </div>` : ''}
                 </article>`;
@@ -6780,14 +6831,21 @@
       setInterval(refreshBudgetCloud, 15000);
       void refreshSharedMeritz();
       void syncGoalSavings();
+      function resumeBrokerRefresh() {
+        void refreshNamuh();
+        void refreshMeritzQuotes();
+        void refreshNhProfit();
+      }
       window.addEventListener('pageshow', event => {
         if (!event.persisted) return;
+        resumeBrokerRefresh();
         void refreshBudgetCloud(true);
         void refreshSharedMeritz();
         void syncGoalSavings();
         void refreshLiveMeritzReport();
       });
       window.addEventListener('online', () => {
+        resumeBrokerRefresh();
         void refreshBudgetCloud(true);
         void syncGoalSavings();
         void refreshSharedMeritz(true);
@@ -6796,6 +6854,7 @@
       });
       document.addEventListener('visibilitychange', () => {
         if (document.hidden) return;
+        resumeBrokerRefresh();
         void refreshBudgetCloud();
         void syncGoalSavings();
         void refreshSharedMeritz();
@@ -6811,6 +6870,7 @@
         void refreshLiveMeritz();
         void refreshManualQuotes();
         void refreshNamuh();
+        void refreshMeritzQuotes();
         void refreshLiveMeritzReport();
       });
       void refreshLiveMeritz();
@@ -6824,8 +6884,11 @@
         void refreshNhProfit();
         if(state.activeTab==='stocks' && stockReportYear()!==taxReportYear()) void refreshNhProfit(false,taxReportYear());
       }, 15000);
-      setInterval(refreshNamuh, 5000);
-      setInterval(refreshMeritzQuotes, 5000);
+      setInterval(() => {
+        if (!canRefreshLiveMeritz()) return;
+        void refreshNamuh();
+        void refreshMeritzQuotes();
+      }, 2000);
       setInterval(refreshManualQuotes, 5000);
       setInterval(refreshLiveMeritz, 5000);
       setInterval(refreshLiveMeritzReport, 15000);
