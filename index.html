@@ -257,6 +257,49 @@
     .pf-slice i {width:.68em;height:.68em;display:inline-block;border-radius:50%}
     .pf-valued {padding-top:.82em;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:.15em .6em;justify-content:space-between;color:#5a6880;font-weight:500;font-size:.93em}
     .pf-valued b {font-weight:580}
+    .pf-isa {
+      display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
+      gap:8px clamp(20px,4vw,64px);padding:18px var(--pad);
+      background:linear-gradient(108deg,#f8f5ff 0%,#fff 57%);
+      font-size:14px;line-height:1.4;letter-spacing:-.025em
+    }
+    .pf-isa-balance,.pf-isa-metrics>div {display:grid;gap:3px}
+    .pf-isa-balance>span,.pf-isa button {display:inline-flex;align-items:center;gap:5px;font-weight:680;color:#6840b8}
+    .pf-isa svg {height:16px;width:16px}
+    .pf-isa strong {font-size:22px;font-weight:760;letter-spacing:-.04em}
+    .pf-isa-metrics {display:flex;align-items:center;justify-content:space-around;gap:14px;min-width:0}
+    .pf-isa-metrics span {color:var(--muted);font-weight:520}
+    .pf-isa-metrics b {font-size:16px;font-weight:660;overflow-wrap:anywhere}
+    .pf-isa button {border-radius:10px;background:#eee8ff;min-height:36px;padding:7px 11px;font-size:13px}
+    .pf-isa button:is(:hover,[aria-pressed="true"]) {background:#6946ce;color:white}
+    .pf-isa .pf-note {grid-column:1/-1;margin:0}
+    .pf-symbol .pf-isa-tag {background:#efe9ff;color:#6c40c2;font-size:11px;font-weight:720;display:inline-block;border-radius:5px;padding:2px 6px;margin-right:6px;vertical-align:2px}
+    .pf-position .pf-grid .pf-isa-symbol b {white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
+    @media (max-width:639px) {
+      .pf-isa-symbol {display:contents}
+      .pf-isa-symbol b {grid-column:1/-1;margin-bottom:5px}
+      .pf-position .pf-grid .pf-isa-symbol small {margin-top:0;font-size:1em}
+    }
+    @media (max-width:899px) {
+      .pf-isa {grid-template-columns:minmax(0,1fr) auto;gap:10px;padding-block:15px;font-size:13px}
+      .pf-isa-balance {display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap}
+      .pf-isa strong {font-size:clamp(16px,4.7vw,21px)}
+      .pf-isa button {grid-row:1;grid-column:2;font-size:12px;padding:5px 8px;min-height:32px;gap:2px}
+      .pf-isa-metrics {grid-column:1/-1;justify-content:space-between;gap:6px;align-items:baseline}
+      .pf-isa-metrics>div {gap:1px}
+      .pf-isa-metrics>div:last-child {text-align:right}
+      .pf-isa-metrics b {font-size:clamp(13px,3.6vw,16px)}
+    }
+    @media (max-width:539px) {
+      .pf-isa-metrics .pf-isa-invested {display:none}
+      .pf-isa-metrics>div {display:flex;align-items:baseline;flex-wrap:wrap;column-gap:5px}
+      .pf-isa-metrics>div:last-child {justify-content:flex-end}
+      .pf-isa-metrics span {font-size:12px;white-space:nowrap}
+    }
+    @media (max-width:374px) {
+      .pf-isa {padding:12px}
+      .pf-isa-metrics>div {display:grid}
+    }
     .pf-board {padding:0 var(--pad);overflow:hidden}
     .pf-board-head {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:4px;padding-top:17px;padding-bottom:10px}
     .dashboard-content .pf-board-head h3 {font-weight:740;font-size:clamp(18px,2vw,24px);white-space:nowrap}
@@ -2953,11 +2996,10 @@
         return Number.isFinite(price) && price > 0 ? price : null;
       }
 
-      function manualAccountBalance(account) {
+      function manualAccountBalance(account, positions = groupedPositions().filter(row => row.account === account)) {
         const isa = account === 'isa';
         const cash = manualInvestmentAmount(isa ? 'isaCash' : 'retirementCash');
         const manualTotal = manualInvestmentAmount(isa ? 'isaBalance' : 'dbRetirementBalance');
-        const positions = groupedPositions().filter(row => row.account === account);
         const values = positions.map(row => {
           const price = manualPositionPrice(row);
           return price == null || !Number.isFinite(row.qty) || row.qty <= 0 ? null : row.qty * price;
@@ -2973,7 +3015,7 @@
         const rate = profit != null ? profit / cost * 100 : null;
         const valuation = { cost, value, profit, rate, unpriced };
         if (manualTotal != null && (!positions.length || unpriced || cash == null)) {
-          return { amount: manualTotal, cash, valuation, description: '직접 입력한 계좌 총액 적용' };
+          return { amount: manualTotal, cash, valuation, useEnteredTotal:true, description: '직접 입력한 계좌 총액 적용' };
         }
         const amount = priced.length || cash != null ? Math.round(positionValue) + (cash ?? 0) : null;
         const description = unpriced ? '시세 미확인 종목 제외' : positions.length ? '보유 종목 평가액' : '';
@@ -4014,6 +4056,7 @@
 
       function renderStocksTab(series) {
         const account = stockAccount();
+        const portfolio = portfolioWithIsa(account);
         const { holdings, cash, legacyDeposit, cost: stockCost, evaluation: stockEval } = account;
         const trades = Array.isArray(state.stockTrades) ? state.stockTrades : [];
         const year = stockReportYear();
@@ -4184,8 +4227,9 @@
         }
 
         return `
-          ${renderPortfolio(account,stockReturn)}
-          ${renderBrokerHoldings(account)}
+          ${renderPortfolio(portfolio,holdingsReturn(portfolio.holdings))}
+          ${renderPortfolioIsa(portfolio.isa)}
+          ${renderBrokerHoldings(portfolio)}
           <div class="stock-actions">
             <button type="button" data-open-trade="buy"><i data-lucide="plus"></i>매수 기록</button>
             <button type="button" data-open-trade="sell"><i data-lucide="minus"></i>매도 기록</button>
@@ -4193,7 +4237,7 @@
             <button type="button" data-action="show-broker-orders"><i data-lucide="list-checks"></i>주문·체결</button>
           </div>
           <section class="card stock-balance desktop-column desktop-pair p-5 space-y-4">
-            <h3>계좌 상세</h3>
+            <h3>${portfolio.isa?'일반 계좌 상세':'계좌 상세'}</h3>
             ${renderBrokerStatus(account)}
             <div class="text-xs text-slate-500">나무증권 예수금은 별도 확인</div>
 
@@ -4462,6 +4506,50 @@
 
       // Portfolio view. Reuse the account's KRW valuations and existing return rules.
       let portfolioAccount = 'all';
+      const ISA_LABEL = 'ISA 계좌';
+      // The goal page already adds ISA separately. Keep this view out of broker snapshots and storage.
+      function portfolioWithIsa(base) {
+        const positions = groupedPositions().filter(row => row.account === 'isa');
+        const balance = manualAccountBalance('isa', positions);
+        if (!positions.length && balance.amount == null) return base;
+        const rows = positions.map(row => {
+          const quote = manualQuotes.get(row.code);
+          const currentPrice = manualPositionPrice(row);
+          return {
+            id:'isa_'+(row.code || row.id), source:'ISA', ticker:row.code, name:row.name || quote?.name || row.code,
+            qty:row.qty, avgPrice:row.average, currentPrice, quoteAt:quote?.checkedAt,
+            costWon:row.qty*row.average, valueWon:currentPrice == null ? 0 : row.qty*currentPrice,
+          };
+        });
+        const invested = Math.round(rows.reduce((sum,row)=>sum+holdingValue(row),0));
+        const amount = balance.amount ?? 0;
+        // An entered total is inclusive. Do not treat an unexplained balance as a cash deposit.
+        const remainder = amount - invested - (balance.cash ?? 0);
+        return {
+          ...base, isa:{...balance, remainder}, holdings:[...base.holdings,...rows],
+          evaluation:base.evaluation+invested, total:base.total+amount,
+        };
+      }
+      function renderPortfolioIsa(isa) {
+        if (!isa) return '';
+        const selected = portfolioAccount === ISA_LABEL;
+        const {value,profit,rate,unpriced} = isa.valuation;
+        const status = isa.remainder < 0 ? '입력한 ISA 총액보다 보유 종목과 예수금 합계가 커서 비중을 표시하지 않습니다.'
+          : isa.useEnteredTotal ? '직접 입력한 ISA 총액 적용'+(isa.remainder>0?' · 구분되지 않은 금액은 미분류에 포함':'')
+          : unpriced ? '시세 미확인 종목은 총자산에서 제외됩니다.' : '';
+        return `<section class="card pf-isa" aria-label="ISA 계좌 요약">
+          <div class="pf-isa-balance"><span><i data-lucide="wallet" aria-hidden="true"></i>ISA 계좌</span>
+            <strong>${isa.amount==null?'확인 대기':pfAmount(isa.amount)}</strong>
+          </div>
+          <div class="pf-isa-metrics">
+            <div class="pf-isa-invested"><span>주식 평가액</span><b>${value==null?(unpriced?'시세 확인 중':'—'):pfAmount(value)}</b></div>
+            <div><span>예수금</span><b>${isa.cash==null?'미입력':pfAmount(isa.cash)}</b></div>
+            <div><span>평가손익</span><b class="${returnColor(profit)}">${profit==null?(unpriced?'시세 확인 중':'—'):pfAmount(profit,true)+' ('+returnPercent(rate)+')'}</b></div>
+          </div>
+          <button type="button" data-action="toggle-isa" aria-controls="pf-filter" aria-pressed="${selected}">${selected?'전체 보기':'ISA만 보기'}<i data-lucide="${selected?'undo-2':'chevron-right'}" aria-hidden="true"></i></button>
+          ${status?`<p class="pf-note">${status}</p>`:''}
+        </section>`;
+      }
       function koreaDate() {
         return seoulTime().slice(0,10).replaceAll('-', '. ');
       }
@@ -4486,13 +4574,14 @@
         return 'other';
       }
       function renderAllocation(account) {
-        const amounts = {overseas:0, domestic:0, other:0, cash:account.total-account.evaluation};
+        const remainder = account.isa?.remainder ?? 0;
+        const amounts = {overseas:0, domestic:0, other:Math.max(0,remainder), cash:account.total-account.evaluation-remainder};
         for (const row of account.holdings) amounts[pfBucket(row)] += holdingValue(row);
         const items = [
           ['overseas','해외주식','#3464ff'], ['domestic','국내주식','#9956e9'],
           ['other','미분류','#22b5a1'], ['cash','예수금','#ff913d']
         ].filter(([key]) => key !== 'other' || amounts.other !== 0);
-        const valid = account.total > 0 && Object.values(amounts).every(v=>Number.isFinite(v) && v>=0);
+        const valid = remainder>=0 && account.total > 0 && Object.values(amounts).every(v=>Number.isFinite(v) && v>=0);
         const basis = valid ? account.total : 0;
         let start = 0;
         const stops = [];
@@ -4506,7 +4595,7 @@
           if (gap) stops.push(`white ${start+turn-gap}deg ${start+turn}deg`);
           start += turn;
         }
-        const noCash = account.cash.cashWon == null && account.legacyDeposit == null && !account.cash.foreignCash;
+        const noCash = account.isa?.cash == null && account.cash.cashWon == null && account.legacyDeposit == null && !account.cash.foreignCash;
         return `<section class="pf-allocation card" aria-label="주식 계좌 자산 구성">
           <div class="pf-ring" style="background:${valid ? 'conic-gradient('+stops.join(',')+')' : '#e8edf7'}">
             <div><span>주식 비중</span><strong>${pfWeight(account.evaluation,basis)}</strong></div>
@@ -4525,9 +4614,10 @@
       function renderPortfolio(account, stats) {
         const usd = state.stockCurrency==='USD';
         const pending = account.incompletePositions || !stats;
-        const missing = account.incompleteCash || account.incompletePositions || Boolean(namuhStatus) || (!namuhBalance && !samplePreview);
+        const isaPartial = account.isa && !account.isa.useEnteredTotal && (account.isa.cash == null || account.isa.valuation.unpriced);
+        const missing = isaPartial || account.incompleteCash || account.incompletePositions || Boolean(namuhStatus) || (!namuhBalance && !samplePreview);
         const value = pfNumber(account.total);
-        const waiting = !account.linked && !account.holdings.length && !samplePreview;
+        const waiting = !account.linked && account.isa?.amount == null && !account.holdings.some(row=>row.source!=='ISA') && !samplePreview;
         const checked = Date.parse(namuhBalance?.checkedAt);
         const stale = Number.isFinite(checked) && Date.now()-checked>2*brokerInterval();
         const stamp = Number.isFinite(checked) ? '나무 '+seoulTime(checked).slice(11) : '';
@@ -4544,11 +4634,11 @@
               ${samplePreview ? '' : `<button type="button" data-action="refresh-namuh" class="${stale?'pf-late':''}" title="통합 잔고 새로고침" aria-label="${stamp} 통합 잔고 새로고침" ${namuhLoading?'disabled':''}>${namuhLoading?'나무 조회 중':stale?'나무 갱신 지연':stamp}<i data-lucide="refresh-cw" aria-hidden="true"></i></button>`}
             </div>
             <div class="pf-total${value.length>12?' pf-long':''}">${waiting?'—':value}${usd||waiting?'':'<small>원</small>'}</div>
-            <div class="pf-pl"><span>평가손익</span>
+            <div class="pf-pl"><span>${account.isa?.remainder>0?'등록 종목 평가손익':'평가손익'}</span>
               ${pending ? `<b class="pf-pending">${account.holdings.length?'시세 확인 중':'—'}</b>`
                 : `<strong class="${returnColor(stats.profit)}">${pfAmount(stats.profit,true)} <span>(${returnPercent(stats.rate)})</span></strong>`}
             </div>
-            <div class="pf-scope">보유 주식 + 메리츠 예수금 · 나무 예수금 제외${usd?' · 달러 환산':''}</div>
+            <div class="pf-scope">${account.isa?'일반 계좌 + ISA · 나무 예수금 제외':'보유 주식 + 메리츠 예수금 · 나무 예수금 제외'}${usd?' · 달러 환산':''}</div>
             ${!samplePreview && (!namuhBalance || namuhStatus) ? `<p class="pf-note">${displayText(namuhStatus || (namuhLoading?'나무 잔고 조회 중…':'나무 잔고 확인 대기'))}</p>` : ''}
             ${account.incompleteCash || account.incompletePositions ? `<p class="pf-note">${[account.incompleteCash?'메리츠 예수금 일부 미확인':'',account.incompletePositions?'일부 종목 평가액·매입금액 미확인':''].filter(Boolean).join(' · ')}</p>` : ''}
           </section>
@@ -4556,6 +4646,7 @@
         </div>`;
       }
       function pfBroker(row) {
+        if (row.source === 'ISA') return ISA_LABEL;
         return row.source ? row.source+' 계좌 '+row.accountNumber : isMeritzHolding(row) ? '메리츠증권' : '직접 입력';
       }
       function positionRow(row, index, basis, openedPositions) {
@@ -4575,15 +4666,17 @@
         const price = row.quoteUsd>0 ? formatForeignCash('USD',row.quoteUsd) : us?'조회 대기':row.currentPrice>0 ? fmtWon(row.currentPrice) : '미확인';
         const average = us ? row.avgPriceUsd>0 ? (row.avgPriceUsdEstimated?'약 ':'')+row.avgPriceUsd.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:4}) : '미확인' : row.avgPrice>0 ? fmtWon(row.avgPrice) : '미확인';
         const session = {daytime:'주간거래',after:'애프터장',standard:'일반 시세'}[row.quoteSession] || '시세';
-        const source = row.quoteUsd>0?'메리츠 · '+session:us?'메리츠 시세 대기':isMeritzHolding(row)?'메리츠 잔고':'';
+        const isIsa = row.source === 'ISA';
+        const source = isIsa ? (row.quoteAt?'ISA · 메리츠 시세':row.currentPrice?'ISA · 이전 기록':'ISA · 시세 확인 중')
+          : row.quoteUsd>0?'메리츠 · '+session:us?'메리츠 시세 대기':isMeritzHolding(row)?'메리츠 잔고':'';
         const usable = value>0 && Number.isFinite(value);
         const percent = usable && basis>0 ? Math.min(100,value/basis*100) : 0;
         const pl = stats ? pfNumber(stats.profit,true) : '';
         const size = n => String(n).length>=12?' pf-tight':'';
         return `<details class="pf-position" data-position="${displayText(key)}" ${openedPositions.has(key)?'open':''}>
           <summary class="pf-grid">
-            <span class="pf-symbol"><b title="${detailName}">${displayText(title)}</b>
-              <small class="${qty.length>7?'pf-fraction':''}">${qty}주<span class="pf-broker-name"> · ${displayText(broker)}</span></small></span>
+            <span class="pf-symbol${isIsa?' pf-isa-symbol':''}"><b title="${detailName}">${isIsa?'<span class="pf-isa-tag">ISA</span>':''}${displayText(title)}</b>
+              <small class="${qty.length>7?'pf-fraction':''}">${qty}주${isIsa?'':`<span class="pf-broker-name"> · ${displayText(broker)}</span>`}</small></span>
             <span class="pf-weight"><b>${usable?pfWeight(value,basis):'—'}</b>
               <span class="pf-track"><i style="width:${percent}%;background:${accent};min-width:${percent?2:0}px"></i></span></span>
             <span class="pf-wide"><b>${price}</b>${us ? `<small class="${returnColor(row.dayChangePct)}">${Number.isFinite(row.dayChangePct)?returnPercent(row.dayChangePct):'—'}</small>` : ''}</span>
@@ -4611,11 +4704,12 @@
         // Native details update immediately. Read them before a quote refresh replaces the view.
         const openedPositions = new Set(Array.from(document.querySelectorAll('#app-content details[data-position][open]'), el=>el.dataset.position));
         const sorted = [...account.holdings].sort((a,b)=>holdingValue(b)-holdingValue(a));
-        const options = new Set(['메리츠증권',...(namuhBalance?.balances||[]).filter(a=>Number(a.number)>1).map(a=>'나무증권 계좌 '+a.number),...sorted.map(pfBroker)]);
+        const options = new Set(['메리츠증권',...(namuhBalance?.balances||[]).filter(a=>Number(a.number)>1).map(a=>'나무증권 계좌 '+a.number),ISA_LABEL,...sorted.map(pfBroker)]);
         const selected = options.has(portfolioAccount)?portfolioAccount:'all';
+        const isaOnly = selected === ISA_LABEL;
         const visible = sorted.filter(row=>selected==='all'||pfBroker(row)===selected);
         const total = holdingsReturn(visible);
-        const basis = account.total>=account.evaluation ? account.total : 0;
+        const basis = account.total>=account.evaluation && !(account.isa?.remainder<0) ? account.total : 0;
         const usd = state.stockCurrency==='USD';
         return `<section class="card pf-board" aria-label="증권사별 보유 종목과 수익률">
           <div class="pf-board-head">
@@ -4626,17 +4720,18 @@
             <h3>보유 종목</h3>
             <span>총자산 기준 · ${usd?'USD':'단위 원'}</span>
           </div>
-          ${selected!=='all' && visible.length ? `<div class="pf-subtotal">
+          ${selected!=='all' && !isaOnly && visible.length ? `<div class="pf-subtotal">
             <b>${displayText(selected)}</b><span>평가액 <b>${pfAmount(visible.reduce((n,row)=>n+holdingValue(row),0))}</b></span>
             <span>평가손익 <b class="${returnColor(total?.profit)}">${total?pfAmount(total.profit,true)+' ('+returnPercent(total.rate)+')':'조회 대기'}</b></span>
           </div>` : ''}
           <div class="pf-grid pf-colnames">
             <span>종목 / 수량</span><span>비중</span><span class="pf-wide">현재가 / 등락률</span><span class="pf-wide">평균 매입가</span><span>평가금액</span><span>평가손익 / 수익률</span>
           </div>
-          ${visible.length ? visible.map((row,i)=>positionRow(row,i,basis,openedPositions)).join('') :
+          ${visible.length ? visible.map((row,i)=>positionRow(row,i,basis,openedPositions)).join('') : isaOnly ?
+            '<div class="pf-empty"><strong>등록된 ISA 보유 종목이 없습니다</strong>보유 종목을 등록하면 여기에 표시됩니다.</div>' :
             `<div class="pf-empty"><i data-lucide="chart-pie"></i><strong>${namuhLoading||meritzLiveInFlight?'계좌 잔고를 확인하고 있어요':'표시할 보유 종목이 없습니다'}</strong>${selected==='all'?'계좌를 동기화하거나 종목을 직접 추가할 수 있어요.':''}</div>`}
           <div class="pf-footer"><span>${visible.length?'종목을 누르면 상세 내역이 열려요.':''}</span>
-            <button type="button" data-action="add-holding"><i data-lucide="plus"></i>종목 추가</button>
+            ${isaOnly?'<button type="button" data-manual-position=""><i data-lucide="plus"></i>ISA 보유 등록</button>':'<button type="button" data-action="add-holding"><i data-lucide="plus"></i>종목 추가</button>'}
           </div>
         </section>`;
       }
@@ -4982,6 +5077,11 @@
         container.querySelector('#pf-filter')?.addEventListener('change', e => {
           portfolioAccount = e.currentTarget.value;
           render();
+        });
+        container.querySelector('[data-action="toggle-isa"]')?.addEventListener('click', () => {
+          portfolioAccount = portfolioAccount === ISA_LABEL ? 'all' : ISA_LABEL;
+          render();
+          container.querySelector('[data-action="toggle-isa"]')?.focus({preventScroll:true});
         });
         // Search input in list view
         const searchInput = document.getElementById('tx-search-input');
