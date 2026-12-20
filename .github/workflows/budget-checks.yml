@@ -1,0 +1,39 @@
+name: Budget regression
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node regression.mjs
+      - run: python -m pip install playwright==1.56.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python browser.py
+  published:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare deployed HTML with this commit
+        run: |
+          for attempt in {1..18}; do
+            if curl --fail --silent --max-time 10 "https://lcm9876-sketch.github.io/my-budget/?rev=$GITHUB_SHA&attempt=$attempt" -o "$RUNNER_TEMP/live.html" && cmp -s index.html "$RUNNER_TEMP/live.html"; then
+              echo "Deployment matches the tested file"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Deployment could not be verified"
+          exit 1
