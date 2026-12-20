@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="only light" />
   <title>가계부</title>
-  <meta name="theme-color" content="#edf4ff" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="가계부" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23315FFA'/><text x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-size='34' font-weight='bold'>₩</text></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%231877F2'/><text x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-size='34' font-weight='bold'>₩</text></svg>" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
@@ -22,32 +23,30 @@
     }
     :root {
       color-scheme: light;
-      --ink:#101c39;
-      --muted:#62708b;
-      --line:#e6eaf3;
-      --blue:#315ffa;
-      --gain:#db414c;
-      --loss:#2260db;
-      --shadow:0 6px 12px -6px #1c336c11,0 14px 35px -18px #34477725,0 2px 5px #22387105;
-      --gap:clamp(14px,1.65vw,24px);
-      --pad:clamp(16px,2.35vw,30px);
-      --page:1190px;
+      color-scheme: only light;
+      --ink:#182537;
+      --muted:#627186;
+      --line:#e8eef5;
+      --blue:#116cea;
+      --gain:#d93248;
+      --loss:#1263d6;
+      --paper:#f4f7fb;
+      --shadow:0 2px 4px #213d6604,0 6px 20px -8px #264b760d;
+      --gap:clamp(12px,1.45vw,20px);
+      --pad:clamp(17px,2.25vw,28px);
+      --page:1170px;
     }
-    html {scroll-padding-top:125px;background:#f3f6ff}
+    html {scroll-padding-top:106px;background:var(--paper)}
     body {
       font-family:'Pretendard',-apple-system,BlinkMacSystemFont,'Noto Sans KR','Noto Sans CJK KR','Malgun Gothic',sans-serif;
       color:var(--ink);letter-spacing:-.018em;
+      background:linear-gradient(171deg,#eaf4ff,#f4f8fd 330px,var(--paper) 600px) no-repeat,var(--paper);
       -webkit-font-smoothing:antialiased;
       font-variant-numeric:tabular-nums;
       isolation:isolate;
     }
-    body::before {
-      content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;
-      background:
-        radial-gradient(ellipse at 1% 9%,#dfedff 0,transparent 56%),
-        radial-gradient(ellipse at 103% 90%,#ffe5eb 0,transparent 55%),
-        linear-gradient(128deg,#f0f6ff 15%,#f4f5ff 66%,#fff1f4);
-    }
+    body,input,textarea,select,button,dialog {color-scheme:only light}
+    ::selection {background:#d6eaff;color:#112442}
     button,summary,select {cursor:pointer;-webkit-tap-highlight-color:transparent}
     button:disabled {cursor:default;opacity:.64}
     button:active:not(:disabled) {transform:translateY(1px)}
@@ -55,8 +54,8 @@
     button, select {touch-action:manipulation}
     .dashboard-header {
       position:sticky;top:0;z-index:30;padding:max(8px,env(safe-area-inset-top)) max(14px,calc((100% - var(--page))/2)) 0;
-      background:#ffffffd9;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
-      box-shadow:0 1px #dce6f580,0 4px 22px #1c376404;
+      background:#fff;
+      box-shadow:0 1px #dce5f18c;
     }
     .dashboard-topbar,.dashboard-actions,.dashboard-brand,.dashboard-nav,.dashboard-nav .tab-btn {
       display:flex;align-items:center;
@@ -64,37 +63,45 @@
     .dashboard-topbar {min-height:44px;justify-content:space-between}
     .dashboard-brand {gap:9px;white-space:nowrap;font-size:20px;letter-spacing:-.05em;font-weight:800}
     .dashboard-brand-mark {
-      display:grid;place-items:center;background:linear-gradient(135deg,#578bff,#254bfa);
-      box-shadow:0 4px 9px #2c5df42b,inset 0 1px #ffffff30;
+      display:grid;place-items:center;background:linear-gradient(145deg,#54b5ff,#1678f6 66%);
+      box-shadow:inset 0 1px #ffffff30;
       border-radius:11px;color:#fff;width:34px;height:34px;
     }
     .dashboard-brand-mark svg {height:23px;width:23px;stroke-width:2.35}
     .dashboard-actions {gap:7px}
     .dashboard-actions button {min-height:37px;min-width:37px;justify-content:center;border-radius:12px;font-size:13px}
     .dashboard-actions button svg {width:17px;height:17px}
-    .dashboard-actions #btn-add-tx {background:var(--blue);box-shadow:0 3px 7px #3058e31a;padding-inline:13px}
+    .dashboard-actions #btn-add-tx {background:var(--blue);box-shadow:none;padding-inline:13px}
     .dashboard-actions #btn-add-tx:hover {background:#2049db}
-    .dashboard-actions #btn-reset-data,.dashboard-actions #btn-privacy-settings {border:1px solid var(--line);background:#fff;color:#516481}
+    .dashboard-actions #btn-reset-data,.dashboard-actions #btn-privacy-settings {border:0;background:#f4f7fb;color:#50627b}
     .dashboard-actions #btn-privacy-settings {position:relative;padding-inline:10px}
     .dashboard-actions #btn-reset-data:hover,.dashboard-actions #btn-privacy-settings:hover {color:var(--blue);background:#eef4ff}
     #sync-dot {position:absolute;top:6px;right:5px;box-shadow:0 0 0 2px white;width:7px;height:7px}
     .dashboard-nav {justify-content:space-between;gap:2px;margin-top:3px}
     .dashboard-nav .tab-btn {
       flex:1;flex-direction:column;gap:3px;justify-content:center;white-space:nowrap;
-      background:none;min-width:0;position:relative;font-size:clamp(11px,3vw,13px);font-weight:600;letter-spacing:-.025em;
-      line-height:1.25;padding:7px 0 9px;color:var(--muted);
+      background:none;min-width:0;position:relative;font-size:clamp(12px,3.54vw,15px);font-weight:600;letter-spacing:-.035em;
+      line-height:1.25;padding:10px 0 12px;min-height:42px;color:#59697d;
     }
     .dashboard-nav .tab-btn :is(i,svg) {width:18px;height:18px;stroke-width:1.9}
-    .dashboard-nav .tab-pill-active,.dashboard-nav .tab-btn:hover {color:var(--blue);font-weight:750}
-    .dashboard-nav .tab-pill-active:after {content:'';position:absolute;bottom:0;inset-inline:10%;height:3px;background:var(--blue);border-radius:4px 4px 0 0}
+    .dashboard-nav .tab-pill-active {color:var(--blue);font-weight:750}
+    @media (hover:hover) {.dashboard-nav .tab-btn:hover {color:var(--blue)}}
+    @media (max-width:639px) {
+      .dashboard-nav .tab-btn :is(svg,i) {display:none}
+      .dashboard-nav {margin-inline:-6px}
+      .dashboard-nav .tab-btn:nth-child(3) {flex:1.19}
+      .dashboard-nav .tab-btn:first-child,.dashboard-nav .tab-btn:nth-child(4) {flex:.82}
+      .dashboard-actions button {min-width:38px;min-height:38px}
+    }
+    .dashboard-nav .tab-pill-active:after {content:'';position:absolute;bottom:0;inset-inline:12%;height:3px;background:var(--blue);border-radius:4px 4px 0 0}
     .dashboard-content {
-      width:min(100%,790px);margin-inline:auto;padding:clamp(18px,3vw,36px) clamp(14px,3.4vw,26px) 38px;
+      width:min(100%,790px);margin-inline:auto;padding:clamp(15px,2.6vw,32px) clamp(12px,3.5vw,26px) 38px;
       display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:var(--gap)
     }
     .dashboard-content > * {min-width:0}
     .card,.dashboard-content .navy-hero {
-      background:#fff;box-shadow:var(--shadow);border:1px solid #e9edf580;
-      border-radius:clamp(18px,2vw,25px);
+      background:#fff;box-shadow:var(--shadow);border:1px solid #e7eef6b0;
+      border-radius:clamp(20px,2vw,24px);
     }
     .dashboard-content > :is(section,details).card.p-5,.dashboard-content > .navy-hero {padding:var(--pad)}
     .dashboard-content :is(h1,h2,h3,h4) {letter-spacing:-.035em;line-height:1.32;color:var(--ink);text-wrap:balance}
@@ -106,9 +113,9 @@
     .dashboard-content .text-rose-600 {color:var(--gain)}
     .dashboard-content .text-blue-600 {color:var(--loss)}
     .dashboard-content .bg-blue-600,.dashboard-content button.bg-slate-900 {background:var(--blue)}
-    .dashboard-content .bg-blue-50 {background:#edf3ff}
-    .dashboard-content .bg-slate-50 {background:#f7f9fe}
-    .dashboard-content .bg-slate-100 {background:#f0f3fa}
+    .dashboard-content .bg-blue-50 {background:#edf5ff}
+    .dashboard-content .bg-slate-50 {background:#f6f9fc}
+    .dashboard-content .bg-slate-100 {background:#eff4f9}
     .dashboard-content .border-slate-200 {border-color:var(--line)}
     .dashboard-content :is(select,input,textarea) {max-width:100%;min-width:0;accent-color:var(--blue)}
     .dashboard-content select {border-color:#dfe6f3;color:var(--ink);border-radius:10px}
@@ -117,7 +124,7 @@
     .dashboard-content .stock-report .dashboard-metric {font-size:clamp(26px,6vw,36px)}
     .broker-orders-summary::after {content:"펼치기";float:right;margin-inline-start:4px;color:var(--muted);font-size:13px}
     #broker-orders[open] > .broker-orders-summary::after {content:"접기"}
-    #pin-lock-screen.navy-hero {background:linear-gradient(140deg,#14264c,#294b97)}
+    #pin-lock-screen.navy-hero {background:linear-gradient(140deg,#eaf5ff,#f4f7fb)}
     #pin-lock-screen .navy-hero {background:var(--blue)}
     .dashboard-content :is(.navy-hero,.pay-highlight) {color:var(--ink);overflow-wrap:anywhere}
     .dashboard-content :is(.navy-hero,.pay-highlight) .text-white {color:var(--ink)}
@@ -130,14 +137,14 @@
     .dashboard-content .navy-hero [data-set-target] {min-height:32px;padding-inline:10px;font-size:13px;border-radius:999px}
     .dashboard-content .navy-hero [data-set-target].bg-white {background:var(--blue);color:white}
     .goal-hero .goal-progress {height:12px;border-radius:99px;background:#e5eafb;overflow:hidden}
-    .goal-hero .goal-progress > div {background:linear-gradient(90deg,#4278ff,#8156f7)}
+    .goal-hero .goal-progress > div {background:linear-gradient(90deg,#3294ff,#7267f6)}
     .goal-hero .goal-percent {flex:none;padding:5px 8px;border-radius:9px;background:#edf1ff;color:#2f57d6}
     .goal-hero [data-action="edit-assets"] {min-height:38px}
-    .dashboard-content .pay-highlight {background:linear-gradient(127deg,#e8f2ff,#f3f1ff 65%,#fff0f5);padding:clamp(16px,2vw,26px)}
+    .dashboard-content .pay-highlight {background:linear-gradient(125deg,#edf6ff,#f2f6ff 55%,#f4f0ff);padding:clamp(16px,2vw,26px)}
     .pay-highlight>p:nth-child(2) {font-size:16px;font-weight:650}
     .dashboard-content .welcome {display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0;padding:1px 5px 2px}
-    .welcome time,.pf-header time {font-weight:560;font-size:clamp(13px,1.1vw,16px);color:#334467;letter-spacing:0}
-    .dashboard-content .welcome h2,.dashboard-content .pf-header h2 {font-size:clamp(23px,2.4vw,32px);font-weight:770;line-height:1.24;letter-spacing:-.044em;margin-top:4px}
+    .welcome time,.pf-title time {font-weight:560;font-size:clamp(13px,1.1vw,15px);color:#556d85;letter-spacing:0}
+    .dashboard-content .welcome h2,.dashboard-content .pf-title h2 {font-size:clamp(22px,2.25vw,29px);font-weight:760;line-height:1.24;letter-spacing:-.044em;margin-top:4px}
     .welcome .stepper {display:flex;align-items:center;gap:8px}
     .dashboard-content .stepper button {border-radius:50%;background:white;border:1px solid #fff;box-shadow:0 2px 8px #31447810;color:#344566;display:grid;place-items:center;min-width:36px;min-height:36px}
     .dashboard-content .stepper button:hover {color:var(--blue)}
@@ -145,8 +152,8 @@
     .dashboard-content .monthly-summary .dashboard-metric {color:var(--ink);margin:7px 0}
     .dashboard-content .monthly-summary .month-balance {text-align:left;margin:0 0 21px}
     .month-balance > :first-child {font-size:15px;font-weight:650}
-    .dashboard-content .monthly-summary .bg-rose-500 {background:#ff6772}
-    .dashboard-content .monthly-summary .bg-blue-500 {background:#3968ff}
+    .dashboard-content .monthly-summary .bg-rose-500 {background:#fb6374}
+    .dashboard-content .monthly-summary .bg-blue-500 {background:#2984ff}
     .dashboard-content .monthly-summary .bg-violet-600 {background:#9956e9}
     .dashboard-content .calendar-panel {overflow-wrap:anywhere}
     .dashboard-content button[data-subview] {min-height:36px}
@@ -200,7 +207,7 @@
       .dashboard-actions {order:3;gap:9px}
       .dashboard-actions button {font-size:14px;min-height:40px}
       .dashboard-actions #btn-add-tx {padding-inline:16px}
-      .dashboard-nav .tab-btn {font-size:clamp(14px,1.22vw,16px);min-height:74px;gap:6px;padding:0}
+      .dashboard-nav .tab-btn {font-size:clamp(14px,1.22vw,16px);min-height:70px;gap:6px;padding:0}
       .dashboard-nav .tab-btn :is(svg,i) {width:19px;height:19px}
       .dashboard-content {
         width:min(100%,calc(var(--page) + 48px));padding-inline:24px;
@@ -223,135 +230,233 @@
       #pay-panel>.flex.flex-wrap,#pay-panel>p {grid-column:2}
       #pay-panel>:nth-child(n+5) {grid-column:1/-1}
     }
-    .pf-overview {display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:var(--gap)}
-    .pf-header {min-width:0;padding:1px 6px 2px}
-    .pf-title {display:flex;justify-content:space-between;align-items:center;gap:8px}
-    .pf-unit {display:flex;align-items:center;border-radius:11px;background:#ffffff94;padding:3px;box-shadow:inset 0 0 0 1px #ffffffd9;gap:2px}
-    .pf-unit button {border-radius:9px;min-width:36px;height:29px;padding:0 8px;font-size:12px;font-weight:650;color:#65748f}
-    .pf-unit [aria-pressed="true"] {background:white;color:#204edc;box-shadow:0 2px 6px #27498418}
-    .pf-label {display:flex;align-items:center;font-size:14px;color:#43516c;line-height:1.3;font-weight:550;margin-top:17px;gap:3px}
-    .pf-label button {display:flex;align-items:center;gap:6px;justify-content:flex-end;margin-left:auto;min-height:32px;min-width:32px;border-radius:9px;color:#415f99;font-size:12px;font-weight:560;letter-spacing:0}
-    .pf-label button.pf-late {color:#96510c}
-    .pf-label button:hover {background:#ffffffa6}
-    .pf-label button svg {width:15px;height:15px}
-    .pf-label button:disabled svg {animation:pf-spin 1.8s linear infinite}
-    @media (prefers-reduced-motion:reduce) {.pf-label button:disabled svg {animation:none}}
-    @keyframes pf-spin {to {transform:rotate(360deg)}}
-    .pf-total {font-size:clamp(32px,9.2vw,48px);line-height:1.14;font-weight:760;letter-spacing:-.044em;font-variant-numeric:normal;overflow-wrap:anywhere}
-    .pf-total small {margin-left:.27em;font-size:.54em;font-weight:700}
-    .pf-pl {margin-top:7px;display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;color:#43516c;font-size:14px;font-weight:530}
-    .pf-pl strong {font-size:clamp(16px,4.3vw,20px);font-weight:680;letter-spacing:-.02em}
-    .pf-scope,.pf-note {font-size:12px;font-weight:500;margin-top:7px;color:#5d6a83;line-height:1.4}
-    .pf-note {color:#96510c}
-    .pf-pending {font-size:15px;color:#506381}
-    .pf-allocation {display:flex;align-items:center;justify-content:space-between;gap:clamp(15px,5vw,40px);padding:clamp(17px,4.7vw,30px)}
-    .pf-ring {display:grid;place-items:center;flex:none;width:clamp(92px,24.6vw,156px);aspect-ratio:1;border-radius:50%;font-size:clamp(11px,2.85vw,16px)}
-    .pf-ring>div {border-radius:50%;width:71%;aspect-ratio:1;background:white;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.15em}
-    .pf-ring span {color:#52617c;font-weight:540}
-    .pf-ring strong {font-size:1.45em;font-weight:730;line-height:1.1;letter-spacing:-.035em}
-    .pf-legend {flex:1;min-width:0;display:grid;gap:.77em;font-size:clamp(12px,3.15vw,16px);font-weight:540;line-height:1.25;letter-spacing:-.02em}
-    .pf-slice {display:grid;align-items:center;grid-template-columns:auto 1fr minmax(45%,auto);gap:.6em;white-space:nowrap}
-    .pf-slice>span:first-child {display:inline-flex;align-items:center;gap:.48em}
-    .pf-slice>span:nth-child(2),.pf-slice strong {justify-self:end}
-    .pf-slice strong {font-weight:630}
-    .pf-slice i {width:.68em;height:.68em;display:inline-block;border-radius:50%}
-    .pf-valued {padding-top:.82em;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:.15em .6em;justify-content:space-between;color:#5a6880;font-weight:500;font-size:.93em}
-    .pf-valued b {font-weight:580}
-    .pf-isa {
-      display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
-      gap:8px clamp(20px,4vw,64px);padding:18px var(--pad);
-      background:linear-gradient(108deg,#f8f5ff 0%,#fff 57%);
-      font-size:14px;line-height:1.4;letter-spacing:-.025em
+    /* Portfolio summary */
+    .pf-title,.pf-label,.pf-pl,.pf-unit,.pf-label button,.pf-board-head,.pf-footer,.pf-footer button {display:flex;align-items:center}
+    .pf-title {justify-content:space-between;padding:2px 4px;gap:8px}
+    .dashboard-content .pf-title h2 {margin:0}
+    .pf-title time {display:none}
+    .pf-unit {background:#ddeaf8a6;border:1px solid #dbe7f3;padding:3px;border-radius:13px;gap:2px}
+    .pf-unit button {padding:0 9px;font-weight:650;font-size:13px;color:#546880;height:30px;min-width:37px;border-radius:10px}
+    .pf-unit [aria-pressed="true"] {background:white;color:#116cea;box-shadow:0 1px 4px #2b568e16}
+    .pf-overview {
+      display:grid;align-items:center;grid-template-columns:minmax(0,1fr);
+      background:radial-gradient(ellipse 88% 64% at 98% -10%,#e3f3ff 0%,#f5fbff 53%,transparent 100%),white;
+      padding:var(--pad);gap:var(--pad)
     }
-    .pf-isa-balance,.pf-isa-metrics>div {display:grid;gap:3px}
-    .pf-isa-balance>span,.pf-isa button {display:inline-flex;align-items:center;gap:5px;font-weight:680;color:#6840b8}
-    .pf-isa svg {height:16px;width:16px}
-    .pf-isa strong {font-size:22px;font-weight:760;letter-spacing:-.04em}
-    .pf-isa-metrics {display:flex;align-items:center;justify-content:space-around;gap:14px;min-width:0}
-    .pf-isa-metrics span {color:var(--muted);font-weight:520}
-    .pf-isa-metrics b {font-size:16px;font-weight:660;overflow-wrap:anywhere}
-    .pf-isa button {border-radius:10px;background:#eee8ff;min-height:36px;padding:7px 11px;font-size:13px}
-    .pf-isa button:is(:hover,[aria-pressed="true"]) {background:#6946ce;color:white}
-    .pf-isa .pf-note {grid-column:1/-1;margin:0}
-    .pf-symbol .pf-isa-tag {background:#efe9ff;color:#6c40c2;font-size:11px;font-weight:720;display:inline-block;border-radius:5px;padding:2px 6px;margin-right:6px;vertical-align:2px}
-    .pf-position .pf-grid .pf-isa-symbol b {white-space:normal;word-break:keep-all;overflow-wrap:anywhere}
-    @media (max-width:639px) {
-      .pf-isa-symbol {display:contents}
-      .pf-isa-symbol b {grid-column:1/-1;margin-bottom:5px}
-      .pf-position .pf-grid .pf-isa-symbol small {margin-top:0;font-size:1em}
+    .pf-header {min-width:0}
+    .pf-label {justify-content:space-between;gap:4px;font-weight:590;color:#50627a;font-size:14px;line-height:1.3;min-height:28px}
+    .pf-label button {font-size:12px;color:#536b88;padding:6px 2px 6px 6px;gap:6px;min-height:34px;min-width:34px;margin:-4px 0;border-radius:9px;justify-content:center;font-weight:540;letter-spacing:0}
+    .pf-label button:enabled:hover {color:var(--blue)}
+    .pf-label button svg {height:15px;width:15px}
+    .pf-label button:disabled svg {animation:pf-spin 1.7s linear infinite}
+    @keyframes pf-spin {to{transform:rotate(360deg)}}
+    .pf-label button.pf-late,.pf-note {color:#99520a}
+    .pf-total {font-size:clamp(32px,9.4vw,48px);line-height:1.18;font-weight:755;letter-spacing:-.043em;overflow-wrap:anywhere;margin:3px 0 7px;font-variant-numeric:normal}
+    .pf-total small {font-size:.68em;font-weight:660;margin-left:.16em}
+    .pf-pl {color:var(--muted);font-size:14px;gap:3px 10px;font-weight:560;flex-wrap:wrap}
+    .pf-pl strong {font-size:clamp(16px,4.55vw,20px);font-weight:685;display:inline-flex;align-items:center;gap:4px 8px;flex-wrap:wrap;letter-spacing:-.025em}
+    .pf-rate {display:inline-block;padding:3px 7px;font-size:.78em;line-height:1.3;border-radius:8px;background:#edf2f9;white-space:nowrap;font-weight:690}
+    .text-rose-600 .pf-rate {background:#ffedf0}
+    .text-blue-600 .pf-rate {background:#eaf4ff}
+    .pf-pending {color:#52647c;font-size:15px}
+    .pf-note,.pf-scope {margin-top:8px;font-weight:510;line-height:1.45;font-size:12px;overflow-wrap:anywhere}
+    .pf-scope {color:var(--muted)}
+    .pf-allocation {
+      border-top:1px solid var(--line);padding-top:var(--pad);display:flex;
+      gap:clamp(12px,4.5vw,36px);justify-content:space-between;align-items:center;min-width:0
     }
-    @media (max-width:899px) {
-      .pf-isa {grid-template-columns:minmax(0,1fr) auto;gap:10px;padding-block:15px;font-size:13px}
-      .pf-isa-balance {display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap}
-      .pf-isa strong {font-size:clamp(16px,4.7vw,21px)}
-      .pf-isa button {grid-row:1;grid-column:2;font-size:12px;padding:5px 8px;min-height:32px;gap:2px}
-      .pf-isa-metrics {grid-column:1/-1;justify-content:space-between;gap:6px;align-items:baseline}
-      .pf-isa-metrics>div {gap:1px}
-      .pf-isa-metrics>div:last-child {text-align:right}
-      .pf-isa-metrics b {font-size:clamp(13px,3.6vw,16px)}
-    }
-    @media (max-width:539px) {
-      .pf-isa-metrics .pf-isa-invested {display:none}
-      .pf-isa-metrics>div {display:flex;align-items:baseline;flex-wrap:wrap;column-gap:5px}
-      .pf-isa-metrics>div:last-child {justify-content:flex-end}
-      .pf-isa-metrics span {font-size:12px;white-space:nowrap}
-    }
-    @media (max-width:374px) {
-      .pf-isa {padding:12px}
-      .pf-isa-metrics>div {display:grid}
-    }
-    .pf-board {padding:0 var(--pad);overflow:hidden}
-    .pf-board-head {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:4px;padding-top:17px;padding-bottom:10px}
-    .dashboard-content .pf-board-head h3 {font-weight:740;font-size:clamp(18px,2vw,24px);white-space:nowrap}
-    .pf-board-head label {display:inline-flex;align-items:center;position:relative;justify-self:start;max-width:100%}
-    .pf-board-head label svg {width:14px;height:14px;position:absolute;right:7px;pointer-events:none;color:#536985}
+    .pf-ring {display:grid;place-items:center;flex:none;width:clamp(82px,24.6vw,148px);aspect-ratio:1;border-radius:50%;font-size:clamp(10.5px,2.9vw,16px)}
+    .pf-ring>div {container-type:inline-size;width:73%;aspect-ratio:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:.17em;background:white;border-radius:50%}
+    .pf-ring span {font-weight:550;color:var(--muted)}
+    .pf-ring strong {font-size:1.42em;font-size:min(1.42em,calc(153cqi / var(--digits)));font-weight:720;letter-spacing:-.03em;line-height:1.16}
+    .pf-legend {flex:1;display:grid;grid-template-columns:auto 1fr auto;align-items:center;min-width:0;row-gap:.8em;column-gap:clamp(6px,2vw,25px);font-size:clamp(12px,3.36vw,16px);font-weight:550;line-height:1.32;letter-spacing:-.025em}
+    .pf-slice {display:contents}
+    .pf-slice span {white-space:nowrap}
+    .pf-slice span:first-child {display:inline-flex;gap:.46em;align-items:center}
+    .pf-slice i {border-radius:50%;width:.64em;height:.64em;flex:none}
+    .pf-slice span:nth-child(2) {color:#53657a;text-align:right}
+    .pf-slice strong {text-align:right;font-weight:660;white-space:nowrap}
+    .pf-valued,.pf-legend .pf-note {grid-column:1/-1}
+    .pf-valued {border-top:1px solid var(--line);padding-top:.78em;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:3px;color:var(--muted);font-size:.94em;font-weight:510}
+    .pf-valued b {font-weight:610;color:#4c5e73}
+    /* ISA summary */
+    .pf-isa {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px clamp(12px,3vw,40px);padding:17px var(--pad);align-items:center;font-size:14px;line-height:1.45}
+    .pf-isa-balance {display:grid;grid-template-columns:auto 1fr;column-gap:12px;align-items:center;font-weight:600;color:#59667a}
+    .pf-wallet,.pf-mark {display:grid;place-items:center;border-radius:50%;flex:none}
+    .pf-wallet {grid-row:span 2;background:#f0ebff;color:#7c52e6;width:44px;height:44px}
+    .pf-wallet svg {width:22px;height:22px}
+    .pf-isa strong {font-size:22px;letter-spacing:-.036em;color:var(--ink);font-weight:720}
+    .pf-isa-metrics {display:flex;align-items:baseline;justify-content:space-around;gap:10px;min-width:0}
+    .pf-isa-metrics>div {display:grid;gap:2px}
+    .pf-isa-metrics span {color:var(--muted);font-weight:510}
+    .pf-isa-metrics b {font-size:16px;font-weight:660;overflow-wrap:anywhere;letter-spacing:-.025em}
+    .pf-isa button {display:flex;align-items:center;gap:3px;border-radius:10px;border:0;color:#7042d9;background:#f4f0ff;min-height:36px;padding:6px 10px;font-size:13px;font-weight:640}
+    .pf-isa button svg {width:15px;height:15px}
+    .pf-isa button[aria-pressed="true"] {background:#724bd6;color:white}
+    .pf-isa .pf-note {grid-column:1/-1;margin-top:0}
+    /* Holdings */
+    .pf-board {padding:0 var(--pad)}
+    .pf-board-head {gap:10px;justify-content:space-between;padding:17px 0 11px}
+    .dashboard-content .pf-board-head h3 {font-weight:730;font-size:clamp(18px,1.9vw,22px);white-space:nowrap}
+    .pf-board-head h3 span {color:var(--blue);font-weight:660;font-size:.93em;margin-left:1px}
+    .pf-board-head>span {font-size:13px;color:var(--muted);font-weight:510;display:none}
+    .pf-board-head label {display:flex;align-items:center;position:relative;margin-left:auto;max-width:56%;min-width:0}
+    .pf-board-head label svg {width:15px;height:15px;position:absolute;right:8px;pointer-events:none;color:#586a7e}
     .dashboard-content .pf-board-head select {
-      appearance:none;-webkit-appearance:none;max-width:100%;min-width:0;text-overflow:ellipsis;
-      padding:6px 24px 6px 9px;border:0;background:#f2f5fb;font-weight:620;font-size:12px;color:#43536e
+      appearance:none;-webkit-appearance:none;max-width:100%;field-sizing:content;text-overflow:ellipsis;min-height:34px;
+      padding:6px 28px 6px 11px;border:0;border-radius:11px;background:#f2f6fb;font-weight:620;font-size:13px;color:#3d5066
     }
-    .pf-board-head>span {justify-self:end;text-align:right;font-size:clamp(11px,2.78vw,14px);font-weight:520;letter-spacing:-.035em;color:#5c6980;word-break:keep-all}
-    .pf-grid {
-      display:grid;align-items:center;grid-template-columns:minmax(0,1.05fr) minmax(0,.76fr) minmax(0,1.32fr) minmax(0,1.46fr);
-      column-gap:clamp(5px,1.6vw,16px);text-align:right;line-height:1.3
+    .pf-grid {display:grid;align-items:center;gap:12px;text-align:right;line-height:1.3}
+    .pf-colnames {display:none;font-size:13px;font-weight:560;color:#58687e;border-bottom:1px solid var(--line);padding:12px 0}
+    .pf-position+.pf-position {border-top:1px solid var(--line)}
+    .pf-position>summary {padding:14px 0;list-style:none;font-size:clamp(15px,1.3vw,17px);border-radius:10px;outline-offset:2px}
+    .pf-position>summary::-webkit-details-marker {display:none}
+    @media (hover:hover) {
+      .pf-position>summary:hover {background:#f7fafe}
+      .pf-isa button[aria-pressed="false"]:hover {background:#eae3ff}
     }
     .pf-grid>:first-child {text-align:left}
     .pf-grid>:nth-child(2) {text-align:center}
     .pf-grid .pf-wide,.pf-grid .pf-chevron {display:none}
-    .pf-colnames {padding:8px 0 10px;border-bottom:1px solid #dbe1ed;color:#55647e;font-size:clamp(11px,3.05vw,14px);font-weight:550}
-    .pf-position+.pf-position {border-top:1px solid #edf0f6}
-    .pf-position>summary {padding:14px 0;list-style:none;font-size:clamp(13px,3.4vw,17px);border-radius:8px}
-    .pf-position>summary::-webkit-details-marker {display:none}
-    .pf-position>summary:hover {background:#f8faff}
-    .pf-position .pf-grid b {display:block;font-weight:640;letter-spacing:-.027em;overflow-wrap:anywhere}
-    .pf-position .pf-grid small {font-size:.93em;display:block;margin-top:3px;font-weight:570;line-height:1.23;letter-spacing:-.024em;overflow-wrap:anywhere}
-    .pf-position .pf-symbol b {font-size:1.07em;font-weight:740;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
-    .pf-position .pf-symbol small {color:var(--muted);font-weight:510}
-    .pf-position .pf-symbol small.pf-fraction {font-size:.79em}
-    .pf-position .pf-profit b {font-weight:690}
-    .pf-position .pf-profit small {font-weight:620}
-    .pf-broker-name {display:none}
+    .pf-position .pf-grid b {display:block;font-weight:650;letter-spacing:-.026em;overflow-wrap:anywhere}
+    .pf-position .pf-grid small {font-size:.88em;display:block;margin-top:4px;font-weight:560;line-height:1.25;letter-spacing:-.02em;overflow-wrap:anywhere}
+    .pf-symbol {display:flex;align-items:center;gap:10px;min-width:0}
+    .pf-mark {color:var(--sector);background:#f2f6fe;background:color-mix(in srgb,var(--sector) 11%,white);width:39px;height:39px}
+    .pf-mark svg {width:21px;height:21px;stroke-width:1.95}
+    .pf-name {min-width:0}
+    .pf-position .pf-symbol b {word-break:keep-all;font-size:1.02em;font-weight:690;text-wrap:pretty}
+    .pf-position .pf-symbol small {display:flex;align-items:center;flex-wrap:wrap;color:var(--muted);font-weight:515;gap:3px 5px;font-size:13px}
+    .pf-broker-name:after {content:'·';margin-left:5px;color:#96a3b6}
+    .pf-isa-tag {display:inline-block;padding:2px 5px;border-radius:5px;font-size:11px;line-height:1.2;font-weight:680;color:#7042d9;background:#f2edff}
+    .pf-position .pf-profit b {font-weight:655}
+    .pf-position .pf-profit small {font-weight:600}
     .pf-weight {display:grid;justify-items:center;gap:6px}
-    .pf-track {display:block;width:min(100%,112px);height:5px;border-radius:6px;background:#ebedf5;overflow:hidden}
-    .pf-track i {display:block;height:100%;border-radius:inherit}
-    .pf-subtotal,.pf-extra {background:#f5f8ff;border-radius:13px;padding:14px;color:#4f6281;font-size:13px;line-height:1.55}
-    .pf-subtotal {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;margin:6px 0 10px}
-    .pf-extra {margin-bottom:12px}
+    .pf-track {display:block;width:min(100%,108px);height:6px;border-radius:8px;background:#edf2f8;overflow:hidden}
+    .pf-track i {display:block;height:100%;border-radius:inherit;background:var(--sector)}
+    .pf-subtotal,.pf-extra {background:#f5f8fd;border-radius:15px;padding:15px;color:#56687f;font-size:13px;line-height:1.55}
+    .pf-subtotal {display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;margin:4px 0 10px}
+    .pf-extra {margin-bottom:14px}
     .pf-extra>strong {color:var(--ink);font-size:14px;overflow-wrap:anywhere}
     .pf-extra dl {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:10px;margin:12px 0}
-    .pf-extra dd {font-size:14px;font-weight:650;color:var(--ink);overflow-wrap:anywhere}
+    .pf-extra dd {font-size:15px;font-weight:650;color:var(--ink);overflow-wrap:anywhere}
     .pf-extra button {display:block;color:var(--gain);margin-left:auto;padding:6px 10px;font-weight:600}
     .pf-empty {padding:26px 0;display:grid;justify-items:center;gap:5px;text-align:center;color:var(--muted);font-size:13px;word-break:keep-all}
     .pf-empty strong {font-size:16px;color:var(--ink)}
     .pf-empty svg {color:var(--blue);width:28px;height:28px;margin-bottom:4px}
-    .pf-footer {display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:10px 0;color:var(--muted);font-size:12px}
-    .pf-footer button {display:inline-flex;align-items:center;gap:3px;min-height:32px;color:#345bde;font-size:13px;font-weight:660;white-space:nowrap}
+    .pf-footer {border-top:1px solid var(--line);justify-content:space-between;gap:4px;padding:6px 0;color:var(--muted);font-size:11.5px;font-weight:490;word-break:keep-all}
+    .pf-footer button {gap:3px;padding:7px 0;min-height:36px;font-size:13px;color:var(--blue);white-space:nowrap;font-weight:630}
     .pf-footer svg {width:15px;height:15px}
+    @media (max-width:899px) {
+      .pf-isa {grid-template-columns:minmax(0,1fr) auto;gap:11px 6px;padding-block:14px;font-size:13px}
+      .pf-isa-balance {display:flex;align-items:center;gap:3px 8px;flex-wrap:wrap}
+      .pf-wallet {width:30px;height:30px}
+      .pf-wallet svg {width:17px;height:17px}
+      .pf-isa-balance>span {color:#7042d9;font-weight:680}
+      .pf-isa strong {font-size:clamp(16px,4.7vw,21px)}
+      .pf-isa button {grid-row:1;grid-column:2;font-size:12px;padding:5px 0 5px 8px;min-height:32px;color:#7050c6;background:none;gap:2px}
+      .pf-isa button[aria-pressed="true"] {padding-right:7px}
+      .pf-isa-metrics {grid-column:1/-1;justify-content:space-between;gap:6px}
+      .pf-isa-metrics>div {gap:1px}
+      .pf-isa-metrics>div:last-child {text-align:right}
+      .pf-isa-metrics b {font-size:clamp(14px,3.7vw,16px)}
+    }
+    @media (max-width:639px) {
+      .dashboard-content .pf-title h2 {font-size:clamp(19px,5.6vw,23px)}
+      .pf-allocation {gap:clamp(12px,3.4vw,20px)}
+      .pf-legend {column-gap:clamp(5px,1.55vw,10px);font-size:clamp(12px,3.3vw,16px)}
+      .pf-total.pf-long {font-size:clamp(27px,8.6vw,43px)}
+      .pf-position>summary {grid-template-columns:minmax(0,1fr) fit-content(57%);gap:4px 8px;padding:13px 0 14px}
+      .pf-symbol {grid-column:1;grid-row:1/3;align-self:start;gap:8px}
+      .pf-mark {width:32px;height:32px}
+      .pf-mark svg {width:18px;height:18px}
+      .pf-position .pf-symbol b {font-size:clamp(14px,3.96vw,17px);line-height:1.3}
+      .pf-position .pf-symbol small {font-size:12px}
+      .pf-value {grid-column:2;grid-row:1;font-size:clamp(16px,4.35vw,18px)}
+      .pf-profit {grid-column:2;grid-row:2;display:flex;gap:2px 5px;justify-content:flex-end;font-size:clamp(13px,3.55vw,15px);flex-wrap:wrap;align-items:baseline}
+      .pf-position .pf-profit small {margin:0;font-size:1em;white-space:nowrap}
+      .pf-profit small:before {content:'('}
+      .pf-profit small:after {content:')'}
+      .pf-weight {grid-column:1/-1;grid-row:3;grid-template-columns:1fr auto;align-items:center;gap:10px;margin-top:4px}
+      .pf-position .pf-weight b {grid-column:2;grid-row:1;font-size:12px;color:#55677f;font-weight:590}
+      .pf-track {grid-column:1;grid-row:1;width:100%;height:5px}
+      .pf-board-head {padding:13px 0 4px}
+      .pf-board-head label svg {width:14px}
+    }
+    @media (max-width:539px) {
+      .pf-isa-metrics .pf-isa-invested {display:none}
+      .pf-isa-metrics>div {display:flex;align-items:baseline;flex-wrap:wrap;column-gap:6px}
+      .pf-isa-metrics>div:last-child {justify-content:flex-end}
+      .pf-isa-metrics span {font-size:12px;white-space:nowrap}
+    }
+    @media (max-width:374px) {
+      :root {--pad:14px}
+      .dashboard-content {padding-inline:10px}
+      .dashboard-content .pf-title h2 {font-size:20px}
+      .pf-unit button {min-width:32px;padding-inline:6px;font-size:12px}
+      .pf-isa-metrics>div {display:grid;gap:2px}
+      .pf-wallet {width:26px;height:26px}
+      .pf-isa-balance {column-gap:5px}
+      .pf-allocation {gap:11px}
+      .pf-ring {width:24vw;font-size:10px}
+      .pf-legend {font-size:12px;column-gap:5px}
+      .pf-mark {width:29px;height:29px}
+      .pf-symbol {gap:6px}
+      .pf-pl {gap:3px 7px}
+    }
+    @media (max-width:345px) {
+      .pf-mark {display:none}
+      .pf-ring {width:23vw}
+      .pf-allocation {gap:8px}
+      .pf-legend {font-size:11.5px;column-gap:4px}
+      .pf-slice span:first-child {gap:.35em}
+      .pf-isa-balance {font-size:12px}
+      .pf-isa-balance strong {font-size:15px}
+      .pf-total {font-size:30px}
+      .pf-isa button {padding-left:3px}
+    }
+    @media (max-width:540px) {
+      .pf-precise .pf-legend {display:flex;flex-direction:column;align-items:stretch;gap:9px}
+      .pf-precise .pf-slice {display:grid;grid-template-columns:auto 1fr;column-gap:3px;row-gap:2px}
+      .pf-precise .pf-slice strong {grid-column:1/-1}
+    }
+    @media (min-width:640px) {
+      .pf-title time {display:block;margin-bottom:2px}
+      .pf-unit button {font-size:14px;min-width:47px;height:33px}
+      .pf-label,.pf-pl {font-size:16px}
+      .pf-header .pf-label button {font-size:13px}
+      .pf-scope,.pf-note {font-size:14px}
+      .pf-board-head>span {display:inline}
+      .pf-grid {grid-template-columns:minmax(0,1.54fr) minmax(0,.82fr) minmax(0,1.16fr) minmax(0,1.25fr) 16px;gap:12px}
+      .pf-colnames {display:grid}
+      .pf-board-head {padding:20px 0 9px}
+      .pf-position .pf-chevron {display:block;color:#8494ab;width:16px;height:16px;transition:transform .2s}
+      .pf-position[open] .pf-chevron {transform:rotate(180deg)}
+      .pf-position>summary {padding:18px 0}
+      .pf-phone-unit {display:none}
+      .pf-footer {font-size:13px;padding:11px 0}
+      .pf-footer button {font-size:14px}
+      .pf-track {height:7px}
+    }
+    @media (min-width:980px) {
+      .pf-overview {grid-template-columns:minmax(0,.89fr) minmax(0,1.11fr);padding:clamp(25px,2.6vw,36px);gap:clamp(18px,2.8vw,42px);background:radial-gradient(ellipse 50% 150% at 0% 0%,#e9f6ff,transparent),white}
+      .pf-header {padding:0 0 0 2px}
+      .pf-total {font-size:clamp(40px,4.1vw,53px);margin:9px 0 12px}
+      .pf-total.pf-long {font-size:clamp(36px,3.75vw,48px)}
+      .pf-pl strong {font-size:21px}
+      .pf-allocation {gap:clamp(18px,2.3vw,35px);padding:0 0 0 clamp(20px,2.8vw,42px);border-top:0;border-left:1px solid var(--line)}
+      .pf-ring {width:clamp(135px,12.5vw,166px)}
+      .pf-legend {font-size:clamp(14px,1.27vw,17px);gap:1.05em}
+      .pf-grid {grid-template-columns:minmax(0,1.58fr) minmax(0,.85fr) minmax(0,1.05fr) minmax(0,1fr) minmax(0,1.08fr) minmax(0,1.1fr) 16px;gap:clamp(12px,1.46vw,23px)}
+      .pf-grid .pf-wide {display:block}
+      .pf-grid .pf-wide b {font-size:16px}
+    }
+
     .stock-actions {display:grid;gap:8px;grid-template-columns:repeat(4,minmax(0,1fr))}
-    .stock-actions button {display:flex;align-items:center;justify-content:center;gap:6px;min-height:46px;border-radius:14px;color:#284589;font-weight:660;letter-spacing:-.025em;background:#ffffffed;box-shadow:0 3px 9px #2e45840b;font-size:14px}
+    .stock-actions button {display:flex;align-items:center;justify-content:center;gap:6px;min-height:46px;border-radius:14px;color:#2162b0;font-weight:660;letter-spacing:-.025em;background:#fff;box-shadow:var(--shadow);font-size:14px}
     .stock-actions button:hover {filter:brightness(.98)}
     .stock-actions svg {width:17px;height:17px}
-    .stock-actions [data-open-trade="buy"] {background:#3464ff;color:white}
-    .stock-actions [data-open-trade="sell"] {background:#e2eaff;color:#2851cc}
+    .stock-actions [data-open-trade="buy"] {background:var(--blue);color:white}
+    .stock-actions [data-open-trade="sell"] {background:#e1efff;color:#105fca}
     .stock-actions [data-action="sync-meritz"] {color:var(--ink)}
     .stock-balance [data-action="refresh-namuh"] {background:#edf2ff;color:#234fd2;font-weight:650;border:none}
     .stock-balance [data-action="refresh-namuh"],.stock-report button {min-height:34px}
@@ -364,58 +469,8 @@
     @media (max-width:639px) {
       .stock-actions {gap:6px}
       .stock-actions button {flex-direction:column;padding:9px 1px;gap:4px;font-size:clamp(11px,3vw,13px);border-radius:13px}
-      .dashboard-content .pf-board-head select {width:100%;field-sizing:content}
-      .pf-position .pf-grid b.pf-tight {font-size:.88em}
-      .pf-position .pf-grid b.pf-tight,.pf-position .pf-grid b.num {letter-spacing:-.04em}
-    }
-    @media (max-width:374px) {
-      .dashboard-content {padding-inline:10px}
-      .dashboard-content .pf-header h2 {font-size:20px}
-      .pf-unit button {padding-inline:4px;min-width:32px}
-      .pf-allocation {padding:15px 12px;gap:12px}
-      .pf-ring {width:24vw;font-size:10px}
-      .pf-legend {font-size:11.5px}
-      .pf-slice {gap:4px;grid-template-columns:auto 1fr minmax(42%,auto)}
-      .pf-board {padding:0 11px}
-      .pf-grid {column-gap:4px}
-      .pf-position>summary {font-size:clamp(11.5px,3.5vw,13px)}
-      .pf-colnames {font-size:10.5px}
-      .pf-board-head>span {font-size:10px}
-    }
-    @media (min-width:640px) {
-      .pf-header {padding:6px 10px}
-      .pf-label,.pf-pl {font-size:16px}
-      .pf-unit button {font-size:14px;height:34px;min-width:48px}
-      .pf-grid {grid-template-columns:1.45fr .85fr 1.2fr 1.28fr 15px;gap:14px}
-      .pf-position .pf-broker-name {display:inline}
-      .pf-position .pf-chevron {display:block;color:#96a3bd;width:16px;height:16px;transition:transform .2s}
-      .pf-position[open] .pf-chevron {transform:rotate(180deg)}
-      .pf-position>summary {padding:18px 0}
-      .pf-position .pf-grid small {font-size:14px}
-      .pf-position .pf-profit small {font-size:15px}
-      .pf-board-head {padding:22px 0 17px}
-      .dashboard-content .pf-board-head select {font-size:14px;padding:8px 32px 8px 14px}
-      .pf-board-head label svg {right:10px;width:16px;height:16px}
-      .pf-colnames {padding:10px 0 13px}
-      .pf-footer {font-size:13px;padding:13px 0}
-      .pf-footer button {font-size:14px}
-      .pf-scope,.pf-note {font-size:14px}
-      .pf-track {height:7px}
     }
     @media (min-width:980px) {
-      .pf-overview {grid-template-columns:minmax(0,.9fr) minmax(0,1.15fr);gap:clamp(34px,5vw,78px)}
-      .pf-header {padding:0 0 0 6px}
-      .pf-label {margin-top:26px}
-      .pf-total {font-size:clamp(40px,4.1vw,55px)}
-      .pf-total.pf-long {font-size:clamp(36px,3.75vw,48px)}
-      .pf-pl strong {font-size:21px}
-      .pf-allocation {gap:clamp(20px,2.2vw,34px);min-height:238px;padding:clamp(22px,2.45vw,34px)}
-      .pf-ring {width:clamp(143px,13vw,176px)}
-      .pf-legend {font-size:clamp(14px,1.34vw,17px);gap:1.06em}
-      .pf-slice strong {font-weight:610}
-      .pf-grid {grid-template-columns:minmax(0,1.25fr) minmax(0,.88fr) minmax(0,1.02fr) minmax(0,1fr) minmax(0,1.14fr) minmax(0,1.15fr) 16px;gap:clamp(12px,1.6vw,26px)}
-      .pf-grid .pf-wide {display:block}
-      .pf-grid .pf-wide b {font-size:16px}
       .stock-actions {gap:14px}
       .stock-actions button {min-height:48px;font-size:15px}
     }
@@ -3357,7 +3412,7 @@
                         <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${a.color}"></span>
                         ${a.name}
                       </span>
-                      <span class="font-bold num text-slate-900">${pct > 0 && pct < 0.05 ? '&lt;0.1' : pct.toFixed(1)}% <span class="text-slate-500 font-normal ml-1">${fmtWon(a.amount)}</span></span>
+                      <span class="font-bold num text-slate-900">${sharePercent(pct)} <span class="text-slate-500 font-normal ml-1">${fmtWon(a.amount)}</span></span>
                     </div>
                   `;
                 }).join('')}
@@ -4538,7 +4593,7 @@
           : isa.useEnteredTotal ? '직접 입력한 ISA 총액 적용'+(isa.remainder>0?' · 구분되지 않은 금액은 미분류에 포함':'')
           : unpriced ? '시세 미확인 종목은 총자산에서 제외됩니다.' : '';
         return `<section class="card pf-isa" aria-label="ISA 계좌 요약">
-          <div class="pf-isa-balance"><span><i data-lucide="wallet" aria-hidden="true"></i>ISA 계좌</span>
+          <div class="pf-isa-balance"><span class="pf-wallet"><i data-lucide="wallet" aria-hidden="true"></i></span><span>ISA 계좌</span>
             <strong>${isa.amount==null?'확인 대기':pfAmount(isa.amount)}</strong>
           </div>
           <div class="pf-isa-metrics">
@@ -4561,11 +4616,24 @@
       function pfAmount(value, signed = false) {
         return pfNumber(value, signed) + (Number.isFinite(value) && state.stockCurrency !== 'USD' ? '원' : '');
       }
+      // Keep a non-zero sliver visible at both ends of the scale, without inequality signs.
+      function sharePercent(percent) {
+        if (!Number.isFinite(percent)) return '—';
+        if (percent === 0 || percent === 100) return percent+'%';
+        let digits = 2;
+        while (digits < 8 && [0,100].includes(Number(percent.toFixed(digits)))) digits++;
+        return percent.toFixed(digits)+'%';
+      }
       function pfWeight(value, total) {
         if (!(total > 0) || !Number.isFinite(value) || value < 0) return '—';
-        const percent = 100 * value / total;
-        return percent > 0 && percent < 0.1 ? '&lt;0.1%' : percent.toFixed(1) + '%';
+        return sharePercent(100 * value / total);
       }
+      const allocationGroups = {
+        overseas:{label:'해외주식',color:'#3186f9',icon:'globe'},
+        domestic:{label:'국내주식',color:'#9566f6',icon:'landmark'},
+        other:{label:'미분류',color:'#17b69e',icon:'layers'},
+        cash:{label:'예수금',color:'#ff9f32',icon:'wallet'},
+      };
       function pfBucket(row) {
         const symbol = String(row.ticker || '').trim().toUpperCase();
         if (/^(?:A?\d{6}|\d{4}[A-Z]\d)(?:\.K[QS])?$/.test(symbol)) return 'domestic';
@@ -4577,37 +4645,42 @@
         const remainder = account.isa?.remainder ?? 0;
         const amounts = {overseas:0, domestic:0, other:Math.max(0,remainder), cash:account.total-account.evaluation-remainder};
         for (const row of account.holdings) amounts[pfBucket(row)] += holdingValue(row);
-        const items = [
-          ['overseas','해외주식','#3464ff'], ['domestic','국내주식','#9956e9'],
-          ['other','미분류','#22b5a1'], ['cash','예수금','#ff913d']
-        ].filter(([key]) => key !== 'other' || amounts.other !== 0);
+        const items = Object.entries(allocationGroups)
+          .filter(([key]) => key !== 'other' || amounts.other !== 0);
         const valid = remainder>=0 && account.total > 0 && Object.values(amounts).every(v=>Number.isFinite(v) && v>=0);
         const basis = valid ? account.total : 0;
         let start = 0;
         const stops = [];
         const multi = items.filter(([key])=>amounts[key]>0).length > 1;
-        if (valid) for (const [key,,color] of items) {
+        if (valid) for (const [key,{color}] of items) {
           if (!(amounts[key]>0)) continue;
           const turn = amounts[key]/basis*360;
-          const gap = multi ? Math.min(turn*.09, .56) : 0;
+          const gap = multi ? Math.min(turn*.09, .95) : 0;
           if (gap) stops.push(`white ${start}deg ${start+gap}deg`);
           stops.push(`${color} ${start+gap}deg ${start+turn-gap}deg`);
           if (gap) stops.push(`white ${start+turn-gap}deg ${start+turn}deg`);
           start += turn;
         }
         const noCash = account.isa?.cash == null && account.cash.cashWon == null && account.legacyDeposit == null && !account.cash.foreignCash;
-        return `<section class="pf-allocation card" aria-label="주식 계좌 자산 구성">
+        const weight = pfWeight(account.evaluation,basis);
+        const slices = items.map(([key,{label,color}]) => ({
+          label,color,
+          ratio:key==='cash' && noCash?'—':pfWeight(amounts[key],basis),
+          amount:key==='cash' && noCash?'미확인':pfAmount(amounts[key])
+        }));
+        const narrow = slices.some(s=>s.ratio.length>7 || s.amount.length>12);
+        return `<section class="pf-allocation${narrow?' pf-precise':''}" aria-label="주식 계좌 자산 구성">
           <div class="pf-ring" style="background:${valid ? 'conic-gradient('+stops.join(',')+')' : '#e8edf7'}">
-            <div><span>주식 비중</span><strong>${pfWeight(account.evaluation,basis)}</strong></div>
+            <div><span>주식 비중</span><strong style="--digits:${weight.length}">${weight}</strong></div>
           </div>
           <div class="pf-legend">
-            ${items.map(([key,label,color])=>`<div class="pf-slice">
-              <span><i style="background:${color}"></i>${label}</span>
-              <span>${key==='cash' && noCash?'—':pfWeight(amounts[key],basis)}</span>
-              <strong>${key==='cash' && noCash?'미확인':pfAmount(amounts[key])}</strong>
+            ${slices.map(({label,color,ratio,amount})=>`<div class="pf-slice">
+              <span><i aria-hidden="true" style="background:${color}"></i>${label}</span>
+              <span>${ratio}</span>
+              <strong>${amount}</strong>
             </div>`).join('')}
-            <div class="pf-valued"><span>주식 평가금액</span><b>${pfAmount(account.evaluation)}</b></div>
-            ${amounts.cash<0 ? '<p>예수금이 음수여서 비중을 표시하지 않습니다.</p>' : ''}
+            <div class="pf-valued"><span>주식 평가액</span><b>${pfAmount(account.evaluation)}</b></div>
+            ${amounts.cash<0 ? '<p class="pf-note">예수금이 음수여서 비중을 표시하지 않습니다.</p>' : ''}
           </div>
         </section>`;
       }
@@ -4621,22 +4694,22 @@
         const checked = Date.parse(namuhBalance?.checkedAt);
         const stale = Number.isFinite(checked) && Date.now()-checked>2*brokerInterval();
         const stamp = Number.isFinite(checked) ? '나무 '+seoulTime(checked).slice(11) : '';
-        return `<div class="pf-overview">
-          <section class="pf-header" aria-label="통합 주식 계좌 자산">
-            <div class="pf-title">
+        return `<div class="pf-title">
               <div><time>${koreaDate()}</time><h2>나의 투자 포트폴리오</h2></div>
               <div class="pf-unit" role="group" aria-label="표시 통화">
                 <button type="button" data-stock-currency="KRW" aria-pressed="${!usd}">원</button>
                 <button type="button" data-stock-currency="USD" aria-pressed="${usd}">USD</button>
               </div>
             </div>
+          <div class="pf-overview card">
+          <section class="pf-header" aria-label="통합 주식 계좌 자산">
             <div class="pf-label">${missing ? '확인된 계좌 자산' : '주식 계좌 총자산'}
               ${samplePreview ? '' : `<button type="button" data-action="refresh-namuh" class="${stale?'pf-late':''}" title="통합 잔고 새로고침" aria-label="${stamp} 통합 잔고 새로고침" ${namuhLoading?'disabled':''}>${namuhLoading?'나무 조회 중':stale?'나무 갱신 지연':stamp}<i data-lucide="refresh-cw" aria-hidden="true"></i></button>`}
             </div>
             <div class="pf-total${value.length>12?' pf-long':''}">${waiting?'—':value}${usd||waiting?'':'<small>원</small>'}</div>
             <div class="pf-pl"><span>${account.isa?.remainder>0?'등록 종목 평가손익':'평가손익'}</span>
               ${pending ? `<b class="pf-pending">${account.holdings.length?'시세 확인 중':'—'}</b>`
-                : `<strong class="${returnColor(stats.profit)}">${pfAmount(stats.profit,true)} <span>(${returnPercent(stats.rate)})</span></strong>`}
+                : `<strong class="${returnColor(stats.profit)}">${pfAmount(stats.profit,true)} <span class="pf-rate">${returnPercent(stats.rate)}</span></strong>`}
             </div>
             <div class="pf-scope">${account.isa?'일반 계좌 + ISA · 나무 예수금 제외':'보유 주식 + 메리츠 예수금 · 나무 예수금 제외'}${usd?' · 달러 환산':''}</div>
             ${!samplePreview && (!namuhBalance || namuhStatus) ? `<p class="pf-note">${displayText(namuhStatus || (namuhLoading?'나무 잔고 조회 중…':'나무 잔고 확인 대기'))}</p>` : ''}
@@ -4649,7 +4722,7 @@
         if (row.source === 'ISA') return ISA_LABEL;
         return row.source ? row.source+' 계좌 '+row.accountNumber : isMeritzHolding(row) ? '메리츠증권' : '직접 입력';
       }
-      function positionRow(row, index, basis, openedPositions) {
+      function positionRow(row, basis, openedPositions) {
         const stats = holdingsReturn([row]);
         const value = holdingValue(row);
         const cost = holdingCost(row);
@@ -4659,7 +4732,9 @@
         const title = us ? ticker : row.name || ticker || '종목명 미입력';
         const detailName = [row.name,row.ticker,broker].filter(Boolean).map(displayText).join(' · ');
         const key = JSON.stringify([broker,row.id||row.ticker||row.name]);
-        const accent = ['#3464ff','#ff913d','#9956e9','#22b5a1','#6a83fa','#f0729d'][index%6];
+        const market = allocationGroups[pfBucket(row)];
+        const shortBroker = row.source==='나무증권' ? '나무 '+row.accountNumber : isMeritzHolding(row) ? '메리츠' : broker;
+        const unit = state.stockCurrency==='USD' ? '' : '<span class="pf-phone-unit">원</span>';
         const qty = Number(row.qty).toLocaleString('ko-KR',{maximumFractionDigits:8});
         const day = [Number.isFinite(row.dayChangeUsd) ? (row.dayChangeUsd>0?'+':'')+formatForeignCash('USD',row.dayChangeUsd):'',
           Number.isFinite(row.dayChangePct)?returnPercent(row.dayChangePct):''].filter(Boolean).join(' · ');
@@ -4672,17 +4747,21 @@
         const usable = value>0 && Number.isFinite(value);
         const percent = usable && basis>0 ? Math.min(100,value/basis*100) : 0;
         const pl = stats ? pfNumber(stats.profit,true) : '';
-        const size = n => String(n).length>=12?' pf-tight':'';
-        return `<details class="pf-position" data-position="${displayText(key)}" ${openedPositions.has(key)?'open':''}>
+        return `<details class="pf-position" style="--sector:${market.color}" data-position="${displayText(key)}" ${openedPositions.has(key)?'open':''}>
           <summary class="pf-grid">
-            <span class="pf-symbol${isIsa?' pf-isa-symbol':''}"><b title="${detailName}">${isIsa?'<span class="pf-isa-tag">ISA</span>':''}${displayText(title)}</b>
-              <small class="${qty.length>7?'pf-fraction':''}">${qty}주${isIsa?'':`<span class="pf-broker-name"> · ${displayText(broker)}</span>`}</small></span>
+            <span class="pf-symbol">
+              <span class="pf-mark" aria-hidden="true"><i data-lucide="${market.icon}"></i></span>
+              <span class="pf-name">
+                <b title="${detailName}">${displayText(title)}</b>
+                <small><span class="${isIsa?'pf-isa-tag':'pf-broker-name'}">${isIsa?'ISA':displayText(shortBroker)}</span><span>${qty}주</span></small>
+              </span>
+            </span>
             <span class="pf-weight"><b>${usable?pfWeight(value,basis):'—'}</b>
-              <span class="pf-track"><i style="width:${percent}%;background:${accent};min-width:${percent?2:0}px"></i></span></span>
+              <span class="pf-track"><i style="width:${percent}%;min-width:${percent?2:0}px"></i></span></span>
             <span class="pf-wide"><b>${price}</b>${us ? `<small class="${returnColor(row.dayChangePct)}">${Number.isFinite(row.dayChangePct)?returnPercent(row.dayChangePct):'—'}</small>` : ''}</span>
             <span class="pf-wide"><b>${average}</b></span>
-            <span class="pf-value"><b class="num${size(pfNumber(value))}">${usable?pfNumber(value):'미확인'}</b></span>
-            <span class="pf-profit ${returnColor(stats?.profit)}">${stats?`<b class="num${size(pl)}">${pl}</b><small>${returnPercent(stats.rate)}</small>`:'조회 대기'}</span>
+            <span class="pf-value"><b class="num">${usable?pfNumber(value)+unit:'미확인'}</b></span>
+            <span class="pf-profit ${returnColor(stats?.profit)}">${stats?`<b class="num">${pl}${unit}</b><small>${returnPercent(stats.rate)}</small>`:'조회 대기'}</span>
             <i data-lucide="chevron-down" class="pf-chevron" aria-hidden="true"></i>
           </summary>
           <div class="pf-extra">
@@ -4713,24 +4792,24 @@
         const usd = state.stockCurrency==='USD';
         return `<section class="card pf-board" aria-label="증권사별 보유 종목과 수익률">
           <div class="pf-board-head">
+            <h3>보유 종목 <span>${visible.length}</span></h3>
+            <span>총자산 기준 · ${usd?'USD':'단위 원'}</span>
             <label><select id="pf-filter" aria-label="보유 종목 계좌 선택">
               <option value="all">전체 계좌</option>
               ${[...options].map(b=>`<option value="${displayText(b)}" ${selected===b?'selected':''}>${displayText(b)}</option>`).join('')}
             </select><i data-lucide="chevron-down" aria-hidden="true"></i></label>
-            <h3>보유 종목</h3>
-            <span>총자산 기준 · ${usd?'USD':'단위 원'}</span>
           </div>
           ${selected!=='all' && !isaOnly && visible.length ? `<div class="pf-subtotal">
             <b>${displayText(selected)}</b><span>평가액 <b>${pfAmount(visible.reduce((n,row)=>n+holdingValue(row),0))}</b></span>
             <span>평가손익 <b class="${returnColor(total?.profit)}">${total?pfAmount(total.profit,true)+' ('+returnPercent(total.rate)+')':'조회 대기'}</b></span>
           </div>` : ''}
           <div class="pf-grid pf-colnames">
-            <span>종목 / 수량</span><span>비중</span><span class="pf-wide">현재가 / 등락률</span><span class="pf-wide">평균 매입가</span><span>평가금액</span><span>평가손익 / 수익률</span>
+            <span>종목 · 수량</span><span>자산 비중</span><span class="pf-wide">현재가 / 등락률</span><span class="pf-wide">평균 매입가</span><span>평가금액</span><span>평가손익 / 수익률</span>
           </div>
-          ${visible.length ? visible.map((row,i)=>positionRow(row,i,basis,openedPositions)).join('') : isaOnly ?
+          ${visible.length ? visible.map(row=>positionRow(row,basis,openedPositions)).join('') : isaOnly ?
             '<div class="pf-empty"><strong>등록된 ISA 보유 종목이 없습니다</strong>보유 종목을 등록하면 여기에 표시됩니다.</div>' :
             `<div class="pf-empty"><i data-lucide="chart-pie"></i><strong>${namuhLoading||meritzLiveInFlight?'계좌 잔고를 확인하고 있어요':'표시할 보유 종목이 없습니다'}</strong>${selected==='all'?'계좌를 동기화하거나 종목을 직접 추가할 수 있어요.':''}</div>`}
-          <div class="pf-footer"><span>${visible.length?'종목을 누르면 상세 내역이 열려요.':''}</span>
+          <div class="pf-footer"><span>${visible.length?(selected==='all'?'종목을 눌러 상세 내역을 확인하세요.':'비중은 전체 계좌 총자산 기준입니다.'):''}</span>
             ${isaOnly?'<button type="button" data-manual-position=""><i data-lucide="plus"></i>ISA 보유 등록</button>':'<button type="button" data-action="add-holding"><i data-lucide="plus"></i>종목 추가</button>'}
           </div>
         </section>`;
