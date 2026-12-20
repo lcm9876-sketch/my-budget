@@ -685,9 +685,19 @@
         return base;
       }
 
+      let rawOnDisk = null, unreadableLedger = false;
+      function checkedLedger(data) {
+        if (!data || !Array.isArray(data.transactions) || !data.goal || !data.tax ||
+            !Array.isArray(data.goal.assets) || !Array.isArray(data.goal.habits) ||
+            data.transactions.some(t=>!t || typeof t.date!=='string' || !Number.isFinite(Number(t.amount))) ||
+            ['stockTrades','holdings'].some(k=>data[k]!=null && !Array.isArray(data[k]))) {
+          throw Error('Invalid ledger');
+        }
+        return normalizeBudgetData({...data,stockTrades:data.stockTrades||[],holdings:data.holdings||[]});
+      }
       function loadState() {
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
+          const raw = rawOnDisk = localStorage.getItem(STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
             if (parsed && Array.isArray(parsed.transactions)) {
@@ -699,15 +709,17 @@
               if (!parsed.usdRate) parsed.usdRate = 1380;
               if (!parsed.stockSubView) parsed.stockSubView = 'trend';
               if (!parsed.stockSelectedMonth) parsed.stockSelectedMonth = 11;
-              return normalizeBudgetData(parsed);
+              return checkedLedger(parsed);
             }
+            throw Error('Invalid ledger');
           }
-        } catch (e) {}
+        } catch { unreadableLedger = true; }
         return createEmptyState();
       }
 
       const samplePreview = new URLSearchParams(location.search).get('demo') === '1';
       let state = samplePreview ? createDefaultState() : loadState();
+      let lastGood = JSON.stringify(state);
       let activeCharts = [];
 
       const DEFAULT_SUPABASE_URL = 'https://qqazflhuuqtzdurgcjyo.supabase.co';
@@ -1015,8 +1027,8 @@
       }
 
       function cacheMeritzLocally() {
-        if (samplePreview) return;
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+        if (samplePreview) return false;
+        return persistLocal();
       }
 
       function displayMeritzSyncTime(value) {
@@ -1148,7 +1160,7 @@
         const lbl = document.getElementById('sync-btn-label');
         if (!dot || !lbl) return;
         const cfg = getSupaConfig();
-        if (!cfg.url || !cfg.anonKey || (!cfg.syncId && cfg.url !== DEFAULT_SUPABASE_URL)) {
+        if (status!=='error' && (!cfg.url || !cfg.anonKey || (!cfg.syncId && cfg.url !== DEFAULT_SUPABASE_URL))) {
           dot.className = 'w-2 h-2 rounded-full bg-slate-400';
           lbl.textContent = '자동연동·백업';
           return;
@@ -1170,24 +1182,39 @@
 
       function saveViewState() {
         if (samplePreview) return;
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+        persistLocal();
+      }
+
+      function localCurrent() {
+        try { return !unreadableLedger && localStorage.getItem(STORAGE_KEY) === rawOnDisk; }
+        catch { return false; }
+      }
+      function persistLocal() {
+        if (!localCurrent()) return false;
+        try {
+          const json = JSON.stringify(state);
+          if (json !== rawOnDisk) localStorage.setItem(STORAGE_KEY, json);
+          lastGood = rawOnDisk = json;
+          return true;
+        } catch { return false; }
       }
 
       function saveState(skipCloudPush) {
         if (samplePreview) return true;
-        const nowMs = Date.now();
-        let saved = false;
+        if (!persistLocal()) {
+          state = JSON.parse(lastGood);
+          const msg = localCurrent() ? '저장 실패 · 기기 저장 공간을 확인한 뒤 다시 시도하세요.' :
+            '저장 중단 · 다른 탭의 변경 또는 기기 읽기 오류입니다. 새로고침 후 확인하세요.';
+          budgetCloudStatus('error',msg);
+          showToast(msg);
+          return false;
+        }
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-          saved = true;
-          localStorage.setItem(LOCAL_TS_KEY, String(nowMs));
-          const now = new Date(nowMs);
-          const stamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
-          localStorage.setItem(LAST_SAVED_KEY, stamp);
-        } catch (e) {}
-
+          localStorage.setItem(LOCAL_TS_KEY, String(Date.now()));
+          localStorage.setItem(LAST_SAVED_KEY, seoulTime().slice(0,16).replace('T',' '));
+        } catch {}
         if (!skipCloudPush) scheduleCloudSave();
-        return saved;
+        return true;
       }
 
       function scheduleCloudSave() {
@@ -1662,7 +1689,7 @@
         return filtered.map(t => {
           const text = [t.title, CAT_MAP[t.category]?.name].join(' ').toLowerCase();
           return `<div data-search-text="${displayText(text)}">${renderTxRow(t)}</div>`;
-        }).join('') + '<div data-empty-results class="text-xs text-slate-400 text-center py-6">조건에 맞는 내역이 없습니다.</div>';
+        }).join('') + '<div data-empty-results class="text-xs text-slate-400 text-center py-6">조건에 맞는 내역이 없습니다. <button type="button" data-action="clear-search" class="text-blue-700 underline">검색·필터 초기화</button></div>';
       }
 
       function renderTransactionListSection(txs) {
@@ -3052,7 +3079,8 @@
           goal.manualInvestments=balances;
           goal.manualPositions=next;
           goal.accountTrades=[{...trade,id:crypto.randomUUID()},...(goal.accountTrades||[])];
-          saveState();closeEditModal();render();showToast(label+' 기록 저장 · 예수금 '+fmtWon(after));
+          if (!saveState()) return;
+          closeEditModal();render();showToast(label+' 기록 저장 · 예수금 '+fmtWon(after));
           if(!samplePreview){manualQuotesNext=0;void refreshManualQuotes();}
         };
       }
@@ -3500,7 +3528,7 @@
         const local=(state.stockTrades||[]).filter(t=>String(t.date||'').startsWith(year+'-'));
         const us=local.filter(t=>String(t.id).startsWith('meritz_foreign_pl_'));
         const sum=rows=>rows.reduce((v,t)=>v+Number(t.realizedPl||0),0);
-        const valid=nh && !item.error && Array.isArray(nh.rows) && nh.rows.every(r=>
+        const valid=nh && !item.error && !nh.rows?.some?.(r=>Number(r?.account)===1) && Array.isArray(nh.rows) && nh.rows.every(r=>
           r && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && r.date.startsWith(year+'-') && r.date<=end && Number.isSafeInteger(r.realizedPl))
           && sum(nh.rows)===nh.gain;
         const extra=valid?nh.rows.map((r,i)=>({id:'nh_profit_'+year+'_'+i,broker:'nh',date:r.date,
@@ -3606,13 +3634,14 @@
           rememberMeritzCash(snapshot);
           state.meritzSyncedAt = snapshot.sourceAt;
           syncStockAssetFromHoldings();
-          cacheMeritzLocally();
+          const cached = cacheMeritzLocally();
           meritzLiveAccount = { sourceAt: snapshot.sourceAt };
           const notices = [];
           if (cash.cashWon == null || cash.foreignCash == null) {
             notices.push('일부 예수금을 조회하지 못했습니다. 확인된 금액과 이전 조회값을 표시합니다.');
           }
-          if (snapshot.cloudSaved === false) notices.push('이번 조회값은 이 기기에 저장됐습니다. 계정 저장은 다음 조회 때 다시 시도합니다.');
+          if (!cached) notices.push('이 기기에 최신 잔고를 저장하지 못했습니다.');
+          else if (snapshot.cloudSaved === false) notices.push('이번 조회값은 이 기기에 저장됐습니다. 계정 저장은 다음 조회 때 다시 시도합니다.');
           meritzLiveStatus = notices.join(' ');
         } catch {
           if (generation === meritzRefreshGeneration) meritzLiveStatus = '자동 조회에 실패했습니다. 잠시 뒤 다시 시도합니다.';
@@ -3667,7 +3696,10 @@
           }
           if (generation === meritzRefreshGeneration) meritzReportStatus = '';
         } catch {
-          if (generation === meritzRefreshGeneration) meritzReportStatus = '리포트 자동 갱신을 마치지 못했습니다. 다음 조회 때 다시 시도합니다.';
+          if (generation === meritzRefreshGeneration) {
+            meritzReportNextRefresh=Date.now()+60000;
+            meritzReportStatus='실현손익 갱신 실패 · 이전 자료 표시 중, 1분 후 재시도';
+          }
         } finally {
           meritzReportInFlight = false;
           if (generation === meritzRefreshGeneration && canRefreshMeritzReport()) scheduleDataRender();
@@ -3698,7 +3730,7 @@
         const generation = meritzRefreshGeneration;
         const old=nhReport(year);
         if(old.loading || (!force && old.retry>Date.now()))return;
-        const pending={year,generation,loading:true,data:old.data};
+        const pending={year,generation,loading:true,data:old.data,error:old.error};
         nhReports.set(year,pending);
         updateNhView();
 
@@ -3714,7 +3746,9 @@
           const result = await response.json();
           if (!response.ok || !result.ok || result.from !== year+'0101' || !Number.isSafeInteger(result.gain)
               || typeof result.to!=='string' || !/^\d{8}$/.test(result.to) || !result.to.startsWith(year)) throw Error(result.reason || '응답 확인 필요');
+          if (old.data && result.to<old.data.to) throw Error('조회 종료일이 이전 자료보다 오래되었습니다.');
           pending.data = result;
+          pending.error = '';
         } catch (e) {
           pending.error = String(e.message || '연결 오류').slice(0,40);
         } finally {
@@ -3731,11 +3765,25 @@
         const item = nhReport(year);
         const nh = item.data;
         const end = nh && nh.to.slice(0,4)+'-'+nh.to.slice(4,6)+'-'+nh.to.slice(6);
-        const match = nh && meritz && meritz.to === end && !item.error;
-        return {meritz,item,nh,end,match};
+        const issue = reconcileProfit(year,meritz,nh,end,item.error);
+        return {meritz,item,nh,end,match:!issue,issue};
+      }
+
+      function reconcileProfit(year,meritz,nh,end,error) {
+        if (!nh || error || !meritz) return '증권사별 조회 완료 대기';
+        if (meritz.to!==end) return '두 증권사의 조회 종료일이 다릅니다.';
+        const rows=(state.stockTrades||[]).filter(t=>String(t.id).startsWith('meritz_foreign_pl_') && t.date?.startsWith(year+'-'));
+        if (new Set(rows.map(t=>t.id)).size!==rows.length) return '메리츠 중복 거래 ID 확인 필요';
+        if (rows.some(t=>!Number.isSafeInteger(t.realizedPl) || t.date>end) ||
+            rows.reduce((n,t)=>n+t.realizedPl,0)!==meritz.gain) return '메리츠 상세 합계 불일치';
+        if (nh.rows!=null && (!Array.isArray(nh.rows) || nh.rows.some(t=>!t ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(t.date) || !t.date.startsWith(year+'-') || t.date>end ||
+            !Number.isSafeInteger(t.realizedPl) || Number(t.account)===1) ||
+            nh.rows.reduce((n,t)=>n+t.realizedPl,0)!==nh.gain)) return '나무 계좌 또는 상세 합계 확인 필요';
+        return '';
       }
       function combinedUsProfit(year) {
-        const {meritz,item,nh,end,match}=profitPair(year);
+        const {meritz,item,nh,end,match,issue}=profitPair(year);
         const detail = meritz && meritz.label.includes('상세 거래 합계');
         return `<div class="mt-4 text-xs text-blue-100">
           <div class="flex justify-between items-center gap-2">
@@ -3747,8 +3795,9 @@
             <div class="rounded-xl bg-white/10 p-3">메리츠${detail?' · 상세 합계':''}<br><b class="inline-block my-1 text-sm text-white num">${meritz?fmtSignedWon(meritz.gain):'기간 확인 필요'}</b><br>${displayText(meritz?.to || '')}</div>
             <div class="rounded-xl bg-white/10 p-3">나무 · 1번 제외<br><b class="inline-block my-1 text-sm text-white num">${nh?fmtSignedWon(nh.gain):'조회 대기'}</b><br>${displayText(end || '')}</div>
           </div>
-          <p class="mt-2 leading-relaxed">${match?'1월 1일부터 · 메리츠 + 나무 · 원화 기준':'같은 연도 1월 1일부터 종료일이 같은 자료만 합산합니다.'}
-          ${detail?'메리츠 기간 합계와 대조 전입니다.':''}</p>
+          <p class="mt-2 leading-relaxed">${match?'1월 1일부터 · 메리츠 + 나무 · 원화 기준':displayText(issue)}
+          ${detail?'메리츠 기간 합계와 대조 전입니다.':''}
+            ${nh && !nh.rows?'나무 상세 미제공 · 총액만 사용':''}</p>
           ${item.error?`<p class="text-amber-200">나무 조회 실패 · ${displayText(item.error)}</p>`:''}
           ${nh?`<p class="mt-1">나무 확인 · ${brokerTime(nh.checkedAt)}</p>`:''}
         </div>`;
@@ -3771,8 +3820,15 @@
       let nhSaleTimer = 0;
       function onPositionChange(before,after) {
         if (!before || before.failures || after.failures) return;
-        const quantities = snapshot => new Map(snapshot.balances.flatMap(a=>
-          a.holdings.map(h=>[a.number+'_'+h.ticker,Number(h.quantity)])));
+        const quantities = snapshot => {
+          const totals = new Map();
+          for (const a of snapshot.balances) for (const h of a.holdings) {
+            totals.set(h.ticker,(totals.get(h.ticker)||0)+Number(h.quantity));
+          }
+          return totals;
+        };
+        const accounts = s=>s.balances.map(a=>String(a.number)).sort().join(',');
+        if (accounts(before)!==accounts(after)) return;
         const next = quantities(after);
         if (![...quantities(before)].some(([key,n])=>n>(next.get(key)??0))) return;
         const generation = meritzRefreshGeneration;
@@ -3810,13 +3866,20 @@
             return;
           }
           data.balances = data.balances.filter(a=>Number(a.number)>1);
-          if (!data.balances.length) throw Error('no eligible account');
-          if (!data.failures) {
-            namuhNextRefresh = Date.now() + brokerInterval();
-            onPositionChange(namuhBalance,data);
+          if (!data.balances.length || data.balances.some(a=>!Array.isArray(a.holdings)) ||
+              new Set(data.balances.map(a=>Number(a.number))).size!==data.balances.length) throw Error('invalid accounts');
+          if (namuhBalance && Date.parse(data.checkedAt)<Date.parse(namuhBalance.checkedAt)) {
+            namuhStatus='이전 시점 응답 제외'; return;
           }
-          if (!data.failures || !namuhBalance) namuhBalance = data;
-          namuhStatus = data.failures ? '일부 계좌를 조회하지 못했습니다.' : '';
+          if (data.failures) {
+            namuhStatus='일부 계좌 조회 실패 · '+(namuhBalance?'이전 잔고 유지':'통합 잔고 확인 대기');
+            namuhNextRefresh=Date.now()+brokerInterval();
+            return;
+          }
+          namuhNextRefresh = Date.now() + brokerInterval();
+          onPositionChange(namuhBalance,data);
+          namuhBalance = data;
+          namuhStatus = '';
           if (!namuhHoldings().some(row => usQuoteSymbol(row) && !meritzUSQuotes.has(usQuoteSymbol(row).replace(/\.(OQ|NY|AX)$/, '')))) return;
           if (meritzQuotesLoading) quoteFollowup = true;
           else void refreshMeritzQuotes(true);
@@ -3923,7 +3986,9 @@
 
       function renderBrokerStatus(account) {
         if (samplePreview) return '';
-        const namuhStatusText = namuhStatus || (namuhBalance
+        const stale = namuhBalance && Date.now()-Date.parse(namuhBalance.checkedAt)>2*brokerInterval();
+        const namuhStatusText = namuhStatus ? namuhStatus+(namuhBalance?' · 마지막 정상 '+brokerTime(namuhBalance.checkedAt):'') :
+          (stale?'갱신 지연 · ':'') + (namuhBalance
           ? '조회 · ' + brokerTime(namuhBalance.checkedAt) : '로그인 후 자동 조회');
         const quotes = account.holdings.filter(row => row.quoteAt).length;
         return `<div class="space-y-2 text-xs text-slate-600">
@@ -4268,6 +4333,18 @@
         { id: 'namuh', name: '나무증권', url: DEFAULT_SUPABASE_URL + '/functions/v1/namuh-read' },
       ];
 
+      function uniqueOrders(broker,rows) {
+        const seen=new Set();
+        return rows.filter(row=>{
+          if (broker==='namuh' && Number(row.account)===1) return false;
+          if (!row.sequence || !row.account || !row.date) return true;
+          const key=JSON.stringify(row,Object.keys(row).sort());
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      }
+
       async function refreshBrokerOrders(force = false) {
         if (!brokerOrdersExpanded || samplePreview || brokerOrdersLoading || !canRefreshLiveMeritz() || state.activeTab !== 'stocks'
           || !navigator.onLine || (!force && Date.now() < brokerOrdersNextRefresh)) return;
@@ -4291,12 +4368,28 @@
               });
               const data = await response.json();
               if (!response.ok || !data.ok || !Array.isArray(data.orders)) throw new Error('조회 실패');
+              data.orders = uniqueOrders(broker.id,data.orders);
+              const old = brokerOrderSnapshots[broker.id];
+              if (data.failures && old && !old.failures && old.date===data.date) {
+                return [broker.id,{...old,error:'일부 계좌 조회 실패 · 직전 주문 내역 유지'}];
+              }
               return [broker.id, data];
             } catch {
               return [broker.id, { ...brokerOrderSnapshots[broker.id], error: '새 주문 내역을 불러오지 못했습니다.' }];
             }
           }));
-          if (generation === meritzRefreshGeneration) brokerOrderSnapshots = Object.fromEntries(results);
+          if (generation === meritzRefreshGeneration) {
+            const next=Object.fromEntries(results);
+            for (const id of ['meritz','namuh']) {
+              const previous=brokerOrderSnapshots[id], now=next[id];
+              if (!previous || now?.error || now?.failures || now?.date!==previous.date) continue;
+              const sold=rows=>(rows||[]).reduce((n,r)=>n+(r.side==='매도'?Number(r.filled)||0:0),0);
+              if (sold(now.orders)<=sold(previous.orders)) continue;
+              if (id==='meritz') meritzReportNextRefresh=0;
+              else nhReport(Number(seoulTime().slice(0,4))).retry=0;
+            }
+            brokerOrderSnapshots=next;
+          }
         } catch {
           if (generation === meritzRefreshGeneration) {
             brokerOrderSnapshots = Object.fromEntries(ORDER_BROKERS.map(broker => [
@@ -4490,6 +4583,7 @@
 
       // ================= CHART INITIALIZERS =================
       function initTabCharts(chartData) {
+        if (!window.Chart) return;
         destroyCharts();
 
         if (state.activeTab === 'annual') {
@@ -4745,6 +4839,16 @@
           dataFrame = null;
           const field = document.activeElement;
           if (field?.closest('#app-content') && field.matches('input,textarea,select')) {
+            let hint=document.getElementById('deferred-refresh');
+            if (!hint) {
+              hint=document.createElement('button');
+              hint.id='deferred-refresh';
+              hint.type='button';
+              hint.className='w-full py-2 text-xs text-blue-700 bg-blue-50';
+              hint.textContent='새 자료 도착 · 입력을 마치면 갱신됩니다';
+              hint.onclick=()=>field.blur();
+              document.getElementById('app-content').prepend(hint);
+            }
             field.removeEventListener('blur',scheduleDataRender);
             field.addEventListener('blur',scheduleDataRender,{once:true});
             return;
@@ -4801,7 +4905,7 @@
           slider.addEventListener('input', e => {
             const key = e.target.dataset.taxSlider;
             state.tax[key] = Number(e.target.value);
-            saveState();
+            if (!saveState()) return;
             render();
           });
         });
@@ -4825,7 +4929,7 @@
           state.tax.nhTaxByYear={...state.tax.nhTaxByYear,[year]:nhInput.value===''?null:nhInput.valueAsNumber};
           state.tax.foreignStockTaxByYear = { ...state.tax.foreignStockTaxByYear, [year]: netGain };
           state.tax.meritzPeriodGains = { ...state.tax.meritzPeriodGains, [year]: periodGain };
-          saveState();
+          if (!saveState()) return;
           render();
           showToast('해외주식 양도소득세 예상액을 저장했습니다.');
         });
@@ -4853,7 +4957,7 @@
           input.applySme = Object.hasOwn(SME_TAX_RELIEF, input.reliefCategory);
           if (!estimateTaxSettlement({ ...input, paid: input.paid ?? 0 }, 0, { category: input.reliefCategory, eligiblePercent: input.reliefPercent })) return;
           state.tax.settlement2026 = input;
-          saveState();
+          if (!saveState()) return;
           render();
         });
 
@@ -4867,7 +4971,7 @@
           };
           if (estimateSmeTaxRelief(relief) == null) return;
           state.tax.smeRelief = relief;
-          saveState();
+          if (!saveState()) return;
           render();
         });
 
@@ -4891,7 +4995,7 @@
               const setting = select.dataset.taxSetting;
               state.tax[setting] = setting === 'cardYear' ? Number(select.value) : select.value;
             }
-            saveState();
+            if (!saveState()) return;
             render();
           });
         });
@@ -4900,7 +5004,7 @@
         container.querySelectorAll('[data-tax-check]').forEach(cb => {
           cb.addEventListener('change', e => {
             state.tax.checklist[e.target.dataset.taxCheck] = e.target.checked;
-            saveState();
+            if (!saveState()) return;
           });
         });
 
@@ -4909,7 +5013,7 @@
           slider.addEventListener('input', e => {
             const key = e.target.dataset.goalSlider;
             state.goal[key] = Number(e.target.value);
-            saveState();
+            if (!saveState()) return;
             render();
           });
         });
@@ -4919,7 +5023,7 @@
         if (memoEl) {
           memoEl.addEventListener('change', e => {
             state.goal.memo = e.target.value;
-            saveState();
+            if (!saveState()) return;
             showToast('목표 메모가 저장되었습니다.');
           });
         }
@@ -4930,7 +5034,7 @@
             const item = state.goal.habits.find(h => h.id === e.target.dataset.habitId);
             if (item) {
               item.done = e.target.checked;
-              saveState();
+              if (!saveState()) return;
               render();
             }
           });
@@ -4959,6 +5063,10 @@
         const target = e.target.closest('button');
         if (!target) return;
 
+        if (target.dataset.action === 'clear-search') {
+          state.listFilter='all'; state.listSearch=''; state.selectedDay=null;
+          saveViewState(); render(); return;
+        }
         if (target.dataset.action === 'prev-month') shiftMonth(-1);
         else if (target.dataset.action === 'next-month') shiftMonth(1);
         else if (target.dataset.action === 'prev-year') { state.selectedYear -= 1; saveViewState(); render(); }
@@ -5000,7 +5108,7 @@
           const id = target.dataset.deleteTx;
           const removed = state.transactions.find(transaction => transaction.id === id);
           state.transactions = state.transactions.filter(t => t.id !== id);
-          saveState();
+          if (!saveState()) return;
           forgetGoalSaving(removed);
           render();
           showToast('내역이 삭제되었습니다.');
@@ -5024,12 +5132,12 @@
         }
         else if (target.dataset.setTarget) {
           state.goal.targetAmount = Number(target.dataset.setTarget);
-          saveState();
+          if (!saveState()) return;
           render();
         }
         else if (target.dataset.selectScenario) {
           state.goal.selectedScenario = target.dataset.selectScenario;
-          saveState();
+          if (!saveState()) return;
           render();
         }
         else if (target.dataset.action === 'add-holding') {
@@ -5065,13 +5173,13 @@
         else if (target.dataset.deleteHolding) {
           state.holdings = (state.holdings || []).filter(h => h.id !== target.dataset.deleteHolding);
           syncStockAssetFromHoldings();
-          saveState();
+          if (!saveState()) return;
           render();
           showToast('보유 종목이 삭제되었습니다.');
         }
         else if (target.dataset.stockCurrency) {
           state.stockCurrency = target.dataset.stockCurrency;
-          saveState();
+          if (!saveState()) return;
           render();
         }
         else if (target.dataset.stockSubview) {
@@ -5102,7 +5210,7 @@
         }
         else if (target.dataset.deleteTrade) {
           state.stockTrades = (state.stockTrades || []).filter(t => t.id !== target.dataset.deleteTrade);
-          saveState();
+          if (!saveState()) return;
           render();
           showToast('매매 기록이 삭제되었습니다.');
         }
@@ -5179,7 +5287,7 @@
         const parts = date.split('-');
         state.selectedYear = Number(parts[0]);
         state.selectedMonth = Number(parts[1]);
-        saveState();
+        if (!saveState()) return;
         recordManualGoalSaving(entry);
         closeTxModal();
         render();
@@ -5216,7 +5324,7 @@
           const val = Number(document.getElementById('input-var-budget').value);
           if (val > 0) {
             state.variableBudget = val;
-            saveState();
+            if (!saveState()) return;
             closeEditModal();
             render();
             showToast('변동비 예산이 수정되었습니다.');
@@ -5238,7 +5346,7 @@
         editModal.classList.remove('hidden');
         editModal.classList.add('flex');
         document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
-        const save = next => { state.goal.manualPositions = groupedPositions(next); saveState(); closeEditModal(); render(); };
+        const save = next => { state.goal.manualPositions = groupedPositions(next); if (!saveState()) return; closeEditModal(); render(); };
         document.getElementById('remove-manual-position')?.addEventListener('click', () => {
           if (window.confirm('이 보유 종목 기록을 삭제할까요?')) save(positions.filter(position => position.id !== id));
         });
@@ -5300,7 +5408,7 @@
             includeDbInGoal: form.elements.namedItem('includeDbInGoal').checked,
             ...(estimate ? { stockPrincipalEstimate: estimate } : {}),
           };
-          saveState();
+          if (!saveState()) return;
           closeEditModal();
           render();
           showToast('투자원금과 별도 계좌를 저장했습니다.');
@@ -5343,7 +5451,7 @@
             }
             item.amount = amount;
           });
-          saveState();
+          if (!saveState()) return;
           closeEditModal();
           render();
           showToast('보유 자산이 업데이트되었습니다.');
@@ -5454,8 +5562,12 @@
               showToast('올바른 백업 파일 형식이 아닙니다.');
               return;
             }
-            state = normalizeBudgetData(parsed);
-            saveState();
+            const restored = checkedLedger(parsed);
+            if (!budgetRecordCount(restored) && budgetRecordCount(state)) return showToast('빈 백업으로 기존 기록을 지울 수 없습니다.');
+            if (!samplePreview && !preserveLedger()) return showToast('기존 기록을 보관할 수 없어 복원을 중단했습니다.');
+            state = restored;
+            if (latestBudgetMonth()) showBudgetMonth(latestBudgetMonth());
+            if (!saveState()) return;
             closeEditModal();
             render();
             showToast('백업 데이터를 성공적으로 복원했습니다.');
@@ -6037,6 +6149,15 @@
         try { localStorage.setItem(CLOUD_REVISION_KEY, JSON.stringify(revision)); } catch {}
       }
 
+      function preserveLedger() {
+        if (!localCurrent()) return false;
+        if (!rawOnDisk) return true;
+        try {
+          localStorage.setItem(CLOUD_REVISION_KEY + ':previous', rawOnDisk);
+          return true;
+        } catch { return false; }
+      }
+
       function budgetRecordCount(data) {
         return data.transactions.filter(row => row && !isMeritzCashRecord(row)).length;
       }
@@ -6052,11 +6173,20 @@
       }
 
       async function requestBudgetBackup(url, options) {
+        try { return await sendBudgetRequest(url,options); }
+        catch (e) {
+          if (options.method || !navigator.onLine || !e.retryable && !['TypeError','AbortError'].includes(e.name)) throw e;
+          await new Promise(resolve=>setTimeout(resolve,750));
+          return sendBudgetRequest(url,options);
+        }
+      }
+
+      async function sendBudgetRequest(url, options) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), options.method ? 15000 : 12000);
         try {
           const response = await fetch(url, { ...options, signal: controller.signal });
-          if (!response.ok) throw new Error('Backup request failed');
+          if (!response.ok) throw Object.assign(new Error('Backup request failed'),{retryable:response.status>=500});
           const rows = await response.json();
           if (!Array.isArray(rows)) throw new Error('Invalid backup list');
           return rows;
@@ -6075,6 +6205,7 @@
       }
 
       async function syncBudgetCloud(cfg, direction, interactive) {
+        if (!localCurrent()) return budgetCloudStatus('error','다른 탭 변경 또는 읽기 오류로 동기화를 중지했습니다. 새로고침해 주세요.');
         if (samplePreview) return;
         if (budgetCloudRequest) {
           if (!interactive) return;
@@ -6090,6 +6221,7 @@
         const configTarget = budgetCloudTarget(cfg);
         const configStillCurrent = () => {
           const current = getSupaConfig();
+          if (!localCurrent()) { budgetCloudStatus('error','다른 탭 변경 감지 · 새로고침 필요'); return false; }
           return budgetCloudTarget(current) === configTarget && current.anonKey === cfg.anonKey
             && current.autoSync === cfg.autoSync;
         };
@@ -6145,6 +6277,10 @@
           const target = budgetCloudTarget({ ...cfg, syncId: key });
           const known = budgetCloudRevision.target === target ? budgetCloudRevision : {};
           if (direction === 'load') {
+            if (!interactive && (!editModal.classList.contains('hidden') || !txModal.classList.contains('hidden'))) {
+              budgetCloudNextCheck=Date.now()+15000;
+              return budgetCloudStatus('ok','입력 창을 닫은 뒤 다시 확인합니다.');
+            }
             if (!row || !row.updated_at || (!budgetRecordCount(row.data) && (interactive || budgetRecordCount(state)))) {
               return budgetCloudStatus('error', '불러올 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
             }
@@ -6153,49 +6289,52 @@
                 return budgetCloudStatus('error', '이 기기의 저장 대기 기록을 유지했습니다.');
               }
             }
-            // Keep a recoverable local copy when adopting a different backup or replacing pending edits.
-            if ((known.remoteAt === undefined || known.pending) && budgetRecordCount(state)
-              && JSON.stringify(state.transactions) !== JSON.stringify(row.data.transactions)) {
-              try {
-                if (known.pending || !localStorage.getItem(CLOUD_REVISION_KEY + ':previous')) {
-                  localStorage.setItem(CLOUD_REVISION_KEY + ':previous', JSON.stringify(state));
-                }
-              } catch {
-                return budgetCloudStatus('error', '이 기기의 이전 기록을 보관할 공간이 부족해 불러오기를 중단했습니다.');
-              }
+            if (!interactive && known.remoteAt === undefined && budgetRecordCount(state) &&
+                JSON.stringify(state.transactions)!==JSON.stringify(row.data.transactions)) {
+              return budgetCloudStatus('error','처음 연결하는 백업과 기기 기록이 다릅니다. 백업 화면에서 직접 불러와 주세요.');
             }
+            if (rawOnDisk && (interactive || !known.remoteAt || known.pending) && !preserveLedger()) return budgetCloudStatus('error','이전 기록을 보관할 수 없어 복원을 중단했습니다.');
             const localAccount = state;
-            const incoming = normalizeBudgetData(row.data);
+            const incoming = checkedLedger(row.data);
             if (!budgetRecordCount(incoming) && (interactive || budgetRecordCount(localAccount))) {
               return budgetCloudStatus('error', '불러온 백업에 가계부 기록이 없어 이 기기의 기록을 유지했습니다.');
             }
             state = incoming;
-            // Backups carry another device's view preferences. Keep this device's selection.
-            for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'monthSubView', 'listFilter', 'listSearch', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
-              if (localAccount[field] !== undefined) state[field] = localAccount[field];
-            }
-            if (!known.remoteAt && !budgetRecordCount(localAccount) && state.activeTab === 'month') {
-              const selectedMonth = String(state.selectedYear) + '-' + String(state.selectedMonth).padStart(2, '0');
-              const latestMonth = state.transactions.reduce((latest, entry) => {
-                const month = entry?.date?.slice(0, 7);
-                return month && !isMeritzCashRecord(entry) && month <= selectedMonth && month > latest ? month : latest;
-              }, '');
-              if (latestMonth && latestMonth !== selectedMonth) {
-                [state.selectedYear, state.selectedMonth] = latestMonth.split('-').map(Number);
-                state.selectedDay = null;
+            let latest = '';
+            try {
+              // Backups carry another device's view preferences. Keep this device's selection.
+              for (const field of ['activeTab', 'selectedYear', 'selectedMonth', 'selectedDay', 'monthSubView', 'listFilter', 'listSearch', 'stockCurrency', 'stockSubView', 'stockSelectedMonth', 'stockSelectedDay', 'stockReportYear', 'stockReportScope']) {
+                if (localAccount[field] !== undefined) state[field] = localAccount[field];
               }
-            }
-            if (meritzTimestamp(localAccount.meritzSyncedAt) > meritzTimestamp(state.meritzSyncedAt)) {
-              state.holdings = holdingsWithMeritz((localAccount.holdings || []).filter(isMeritzHolding));
-              state.meritzSyncedAt = localAccount.meritzSyncedAt;
-              state.meritzDeposit = localAccount.meritzDeposit;
-              state.meritzCash = { ...state.meritzCash, ...localAccount.meritzCash };
-              syncStockAssetFromHoldings();
-            }
-            overlaySharedMeritz();
-            const latest = interactive ? latestBudgetMonth() : '';
-            if (latest) showBudgetMonth(latest);
+              if (!known.remoteAt && !budgetRecordCount(localAccount) && state.activeTab === 'month') {
+                const selectedMonth = String(state.selectedYear) + '-' + String(state.selectedMonth).padStart(2, '0');
+                const latestMonth = state.transactions.reduce((latest, entry) => {
+                  const month = entry?.date?.slice(0, 7);
+                  return month && !isMeritzCashRecord(entry) && month <= selectedMonth && month > latest ? month : latest;
+                }, '');
+                if (latestMonth && latestMonth !== selectedMonth) {
+                  [state.selectedYear, state.selectedMonth] = latestMonth.split('-').map(Number);
+                  state.selectedDay = null;
+                }
+              }
+              if (meritzTimestamp(localAccount.meritzSyncedAt) > meritzTimestamp(state.meritzSyncedAt)) {
+                state.holdings = holdingsWithMeritz((localAccount.holdings || []).filter(isMeritzHolding));
+                state.meritzSyncedAt = localAccount.meritzSyncedAt;
+                state.meritzDeposit = localAccount.meritzDeposit;
+                state.meritzCash = { ...state.meritzCash, ...localAccount.meritzCash };
+                syncStockAssetFromHoldings();
+              }
+              overlaySharedMeritz();
+              latest = interactive ? latestBudgetMonth() : '';
+              if (latest) showBudgetMonth(latest);
+              if (!interactive && state.activeTab==='month' && !getMonthTx(state.selectedYear,state.selectedMonth).length &&
+                  !budgetRecordCount(localAccount) && latestBudgetMonth()) showBudgetMonth(latestBudgetMonth());
+            } catch (error) { state=localAccount; throw error; }
             const localSaved = saveState(true);
+            if (!localSaved) {
+              state = localAccount;
+              return budgetCloudStatus('error','복원 저장 실패 · 이전 기록을 유지했습니다.');
+            }
             if (localSaved) rememberBudgetCloudRevision({ target, remoteAt: row.updated_at, pending: false, recordCount: budgetRecordCount(state) });
             if (key !== cfg.syncId) setSupaConfig({ ...cfg, syncId: key });
             if (interactive) render(); else scheduleDataRender();
@@ -6210,7 +6349,8 @@
             return;
           }
 
-          if ((!interactive && known.remoteAt === undefined) || (row && known.remoteAt !== row.updated_at)) {
+          if ((!interactive && known.remoteAt === undefined) || (!row && known.remoteAt) ||
+              (row && (known.remoteAt !== row.updated_at || (!budgetRecordCount(state) && budgetRecordCount(row.data))))) {
             return budgetCloudStatus('error', '클라우드 기록을 덮어쓰지 않았어요. 이 기기의 기록을 백업한 뒤 최신 내역을 불러와 주세요.');
           }
           const updatedAt = new Date(Math.max(Date.now(), (Date.parse(row?.updated_at) || 0) + 1)).toISOString();
@@ -6230,7 +6370,7 @@
           const pending = editRevision !== budgetEditRevision;
           rememberBudgetCloudRevision({ target, remoteAt: saved.updated_at, pending, recordCount });
           if (pending) budgetCloudNextCheck = 0;
-          budgetCloudStatus('ok', '클라우드에 가계부를 저장했습니다.');
+          budgetCloudStatus(pending?'syncing':'ok', pending?'추가 변경 저장 대기 중':'클라우드에 가계부를 저장했습니다.');
         })().catch(() => {
           if (!configStillCurrent()) return;
           budgetCloudNextCheck = Date.now() + 15000;
@@ -6415,14 +6555,14 @@
         `;
         document.getElementById('btn-cancel-clear').addEventListener('click', openPrivacyModal);
         document.getElementById('btn-confirm-clear').addEventListener('click', () => {
+          const keepProxy = state.meritzProxyUrl || '';
+          state = createEmptyState();
+          state.meritzProxyUrl = keepProxy;
+          if (!saveState(true)) return;
           clearTimeout(autoSyncTimer);
           budgetEditRevision++;
           rememberBudgetCloudRevision({});
           setSupaConfig({ ...getSupaConfig(), autoSync: false });
-          const keepProxy = state.meritzProxyUrl || '';
-          state = createEmptyState();
-          state.meritzProxyUrl = keepProxy;
-          saveState(true);
           closeEditModal();
           render();
           showToast('이 기기의 기록을 비웠습니다. 클라우드 백업은 유지됩니다.');
@@ -6476,7 +6616,7 @@
           if (!Array.isArray(state.holdings)) state.holdings = [];
           state.holdings.push({ id: 'h_' + Date.now(), name, ticker, qty, avgPrice: avgPrice || 0, currentPrice: currentPrice || avgPrice || 0 });
           syncStockAssetFromHoldings();
-          saveState();
+          if (!saveState()) return;
           closeEditModal();
           render();
           showToast('보유 주식이 추가되었습니다.');
@@ -6533,7 +6673,7 @@
           if (!date || !name || !qty) { showToast('거래일, 종목명, 수량을 입력해 주세요.'); return; }
           if (!Array.isArray(state.stockTrades)) state.stockTrades = [];
           state.stockTrades.push({ id: 'tr_' + Date.now(), date, side, name, ticker: '', qty, price: price || 0, realizedPl });
-          saveState();
+          if (!saveState()) return;
           closeEditModal();
           render();
           showToast(isSell ? '매도·실현손익이 기록되었습니다.' : '매수 기록이 추가되었습니다.');
@@ -6828,7 +6968,11 @@
       const initCfg = getSupaConfig();
       getBudgetAuth(initCfg);
       void refreshBudgetCloud();
-      setInterval(refreshBudgetCloud, 15000);
+      setInterval(()=>void refreshBudgetCloud(), 15000);
+      if (unreadableLedger) {
+        budgetCloudStatus('error','기기 저장소를 읽지 못해 덮어쓰기를 차단했습니다.');
+        showToast(budgetCloudMessage);
+      }
       void refreshSharedMeritz();
       void syncGoalSavings();
       function resumeBrokerRefresh() {
@@ -6864,7 +7008,11 @@
       document.addEventListener('click', event => {
         if (event.target.closest('[data-tab="goal"]')) void syncGoalSavings();
         if (!event.target.closest('[data-tab="stocks"], [data-tab="goal"], [data-tab="tax"]')) return;
-        if (state.activeTab === 'stocks') void refreshBrokerOrders();
+        if (state.activeTab === 'stocks') {
+          namuhNextRefresh=Math.min(namuhNextRefresh,Date.now()+brokerInterval());
+          meritzQuotesNext=Math.min(meritzQuotesNext,Date.now()+brokerInterval());
+          void refreshBrokerOrders();
+        }
         void refreshNhProfit();
         void refreshSharedMeritz();
         void refreshLiveMeritz();
@@ -6891,7 +7039,7 @@
       }, 2000);
       setInterval(refreshManualQuotes, 5000);
       setInterval(refreshLiveMeritz, 5000);
-      setInterval(refreshLiveMeritzReport, 15000);
+      setInterval(()=>void refreshLiveMeritzReport(), 15000);
       setInterval(() => {
         if (!document.hidden && (state.activeTab === 'goal' || pendingGoalSavings.opening || Object.keys(pendingGoalSavings.moves).length)) {
           void syncGoalSavings();
