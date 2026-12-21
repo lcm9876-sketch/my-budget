@@ -10,6 +10,7 @@ html = source.replace(marker, """window.testBudget = {
   manualInvestmentAmount, syncBudgetCloud, getSupaConfig, setSupaConfig,
   rememberBudgetCloudRevision, budgetCloudTarget, uniqueOrders, reconcileProfit,
   onPositionChange, get timer(){return nhSaleTimer}, refreshNamuh,
+  readNamuh, saveViewState, refreshNhProfit, nhReport, portfolioWithIsa, renderPortfolioIsa,
   get balance(){return namuhBalance}, get status(){return namuhStatus},
   mockLogin(){getBudgetAccessToken=async()=> 'test'}, render,
   get msg(){return budgetCloudMessage}
@@ -83,7 +84,32 @@ with sync_playwright() as pw:
       result={...snapshot(0,0),failures:1};
       await t.refreshNamuh(true);
       check(t.balance.balances[0].holdings[0].quantity===2 && t.status.includes('이전'),'partial balance');
+      const calls=[];
+      let inflight=0,peak=0;
+      window.fetch=async(url,o)=>{
+        if(!url.includes('namuh-read'))return Response.json({quotes:[]});
+        const {mode}=JSON.parse(o.body);
+        calls.push(mode);
+        peak=Math.max(peak,++inflight);
+        await new Promise(resolve=>setTimeout(resolve,10));
+        inflight--;
+        return Response.json({ok:true});
+      };
+      await Promise.all(['balance','profit','orders'].map(m=>t.readNamuh(m,'mock',t.getSupaConfig(),0,2026)));
+      check(peak===1 && calls.join(',')==='balance,profit,orders','overlapping NH reads');
+      window.fetch=async()=>Response.json({ok:true,from:'20260101',to:'20261217',gain:3,rows:n.rows});
+      await t.refreshNhProfit(true,2026);
+      window.fetch=async()=>Response.json({ok:false,reason:'rate_limit',code:'IGW42902'},{status:502});
+      await t.refreshNhProfit(true,2026);
+      check(t.nhReport(2026).data?.gain===3 && t.nhReport(2026).error.includes('한도'),'NH 502');
+      const prev=s.goal.manualPositions;
+      s.goal.manualPositions=[{id:'mock',account:'isa',qty:2,code:'654321',average:40}];
+      t.render();
+      check(document.querySelector('.pf-isa').textContent.includes('시세 확인 중') &&
+            document.querySelector('.pf-header').textContent.includes('확인된 금액만'),'ISA partial');
+      s.goal.manualPositions=prev;
       s.activeTab='month';
+      t.render();
     """)
     run("""
       const cfg={url:'https://mock.invalid',syncId:'test',anonKey:'test',autoSync:false};
@@ -107,6 +133,28 @@ with sync_playwright() as pw:
       window.fetch=async()=>Response.json([{id:'test',updated_at:'v3',data:{transactions:[]}}]);
       await t.syncBudgetCloud(cfg,'load',true);
       check(t.state.transactions[0].title==='restored','empty protection');
+      const before=localStorage.getItem('smart_finance_dashboard_v1');
+      t.state.activeTab='annual';t.saveViewState();
+      check(localStorage.getItem('smart_finance_dashboard_v1')===before,'view storage');
+    """)
+    page.reload()
+    run("""
+      check(s.activeTab==='annual','view restored');
+      const original=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(k,v){
+        if(k==='smart_finance_cloud_revision_v1')throw Error('quota');
+        original.call(this,k,v);
+      };
+      s.transactions[0].title='offline';
+      check(t.saveState() && t.msg.includes('상태 저장 실패'),'revision error');
+      Storage.prototype.setItem=original;
+    """)
+    page.reload()
+    run("""
+      let calls=0;
+      window.fetch=async()=>{calls++;throw Error('unexpected')};
+      await t.syncBudgetCloud(t.getSupaConfig(),'load',false);
+      check(!calls && s.transactions[0].title==='offline' && t.msg.includes('덮어쓰기'),'protect pending edits');
       const key='smart_finance_dashboard_v1';
       localStorage.setItem(key,'broken');
       check(!t.saveState() && localStorage.getItem(key)==='broken','stale tab');
