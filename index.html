@@ -4720,7 +4720,7 @@
           </div>
         </section>`;
       }
-      function renderPortfolio(account, stats) {
+      function renderPortfolio(account, stats) { const radar=document.querySelector('a.radar-shortcut'); if(radar) radar.onclick=function(event){if(samplePreview||account.incompletePositions)return;const ts=[...new Set(account.holdings.map(usQuoteSymbol).filter(Boolean))];if(confirm('보유 표시를 갱신할까요? 미국 종목 코드만 이 브라우저의 레이더에 전달합니다. 취소하면 기존 표시를 유지합니다.')){event.preventDefault();location.assign('https://us-radar.trade-focus-f2354566.workers.dev/#held='+ts.join(','))}};
         const usd = state.stockCurrency==='USD';
         const pending = account.incompletePositions || !stats;
         const isaPartial = account.isa?.partial;
