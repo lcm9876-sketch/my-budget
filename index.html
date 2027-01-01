@@ -478,6 +478,13 @@
       .dashboard-shell *,.dashboard-shell *::before {transition-duration:.01ms!important;animation:none!important}
     }
   </style>
+  <style>
+    .radar-shortcut{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 10px;border-radius:11px;background:#e3f6ef;color:#086354;font-size:13px;font-weight:700;text-decoration:none;letter-spacing:-.03em}
+    .radar-shortcut:hover,.radar-shortcut:focus-visible{background:#c5eee2}
+    @media(max-width:410px){.dashboard-header .dashboard-brand-mark{display:none}.dashboard-header .dashboard-brand{gap:6px;font-size:17px}.radar-shortcut{padding:0 7px;font-size:12px}}
+    @media(max-width:350px){.dashboard-header .dashboard-actions{gap:3px}.dashboard-header .dashboard-actions #btn-add-tx{padding-inline:7px}}
+    @media(min-width:1080px) and (max-width:1240px){.dashboard-header .dashboard-brand-mark{display:none}}
+  </style>
 </head>
 <body class="min-h-screen pb-14">
 
@@ -487,6 +494,7 @@
         <div class="dashboard-brand">
           <span class="dashboard-brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m3 5 4.5 14L12 5l4.5 14L21 5M2 11h20"/></svg></span>
           <span>가계부</span>
+          <a class="radar-shortcut" href="https://us-radar.trade-focus-f2354566.workers.dev/" rel="noreferrer" aria-label="마켓 레이더로 이동">레이더 ↗</a>
         </div>
         <div class="dashboard-actions">
           <button id="btn-add-tx" type="button" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition">
